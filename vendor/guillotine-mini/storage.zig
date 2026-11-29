@@ -15,6 +15,13 @@ pub const StorageSlotKey = StorageKey; // Backwards compatibility alias
 // Re-export AsyncDataRequest from async_executor
 pub const AsyncDataRequest = async_executor.AsyncDataRequest;
 
+/// Synchronous loader for persistent storage that is absent from `Storage.storage`.
+/// The callback writes a 32-byte big-endian value and returns false on failure.
+pub const StorageLoader = struct {
+    context: ?*anyopaque,
+    load: *const fn (context: ?*anyopaque, address: *const [20]u8, slot: *const [32]u8, value_out: *[32]u8) callconv(.c) bool,
+};
+
 /// Storage manager - handles all storage operations for the EVM
 pub const Storage = struct {
     /// Persistent storage (current transaction state)
@@ -29,6 +36,9 @@ pub const Storage = struct {
     storage_injector: ?*storage_injector.StorageInjector,
     /// Async data request state
     async_data_request: AsyncDataRequest,
+    /// Loader for slots absent from `storage`. With a loader, `storage` keeps
+    /// written zeros so that absence always means "not yet loaded".
+    loader: ?StorageLoader,
     /// Arena allocator for transaction-scoped memory
     allocator: std.mem.Allocator,
 
@@ -41,8 +51,24 @@ pub const Storage = struct {
             .host = h,
             .storage_injector = injector,
             .async_data_request = .none,
+            .loader = null,
             .allocator = allocator,
         };
+    }
+
+    /// Read the current value from `storage`, loading and caching a missing slot.
+    fn loadCurrent(self: *Storage, key: StorageSlotKey) !u256 {
+        if (self.storage.get(key)) |value| return value;
+        const loader = self.loader orelse return 0;
+        var slot_bytes: [32]u8 = undefined;
+        std.mem.writeInt(u256, &slot_bytes, key.slot, .big);
+        var value_bytes: [32]u8 = undefined;
+        if (!loader.load(loader.context, &key.address, &slot_bytes, &value_bytes)) {
+            return errors.CallError.StorageError;
+        }
+        const value = std.mem.readInt(u256, &value_bytes, .big);
+        try self.storage.put(key, value);
+        return value;
     }
 
     /// Clear injector cache (call at transaction start)
@@ -79,7 +105,7 @@ pub const Storage = struct {
         if (self.host) |h| {
             return h.getStorage(address, slot);
         }
-        return self.storage.get(key) orelse 0;
+        return self.loadCurrent(key);
     }
 
     /// Set storage value
@@ -91,7 +117,7 @@ pub const Storage = struct {
             const current = if (self.host) |h|
                 h.getStorage(address, slot)
             else
-                self.storage.get(key) orelse 0;
+                try self.loadCurrent(key);
             try self.original_storage.put(key, current);
         }
 
@@ -105,8 +131,9 @@ pub const Storage = struct {
             return;
         }
 
-        // EVM spec: storage slots with value 0 should be deleted, not stored
-        if (value == 0) {
+        // EVM spec: storage slots with value 0 should be deleted, not stored.
+        // A loader treats an absent slot as unloaded, so keep the written zero.
+        if (value == 0 and self.loader == null) {
             _ = self.storage.remove(key);
         } else {
             try self.storage.put(key, value);
@@ -114,7 +141,7 @@ pub const Storage = struct {
     }
 
     /// Get original storage value (before transaction modifications)
-    pub fn getOriginal(self: *Storage, address: primitives.Address, slot: u256) u256 {
+    pub fn getOriginal(self: *Storage, address: primitives.Address, slot: u256) !u256 {
         const key = StorageSlotKey{ .address = address.bytes, .slot = slot };
         // If we have tracked the original, return it
         if (self.original_storage.get(key)) |original| {
@@ -125,7 +152,7 @@ pub const Storage = struct {
         if (self.host) |h| {
             return h.getStorage(address, slot);
         }
-        return self.storage.get(key) orelse 0;
+        return self.loadCurrent(key);
     }
 
     /// Get transient storage value (EIP-1153)

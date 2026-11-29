@@ -55,8 +55,9 @@ assert_eq!(outcome.result.output().unwrap()[31], 42);
 ```
 
 The adapter returns output, execution gas, logs and changed storage slots. It
-reads the caller and destination from the REVM database and preloads destination
-slots 0 through 9. Use REVM itself for full transaction validation, fee and nonce
+reads the caller and destination from the REVM database, loads each nested call
+target's account when execution first calls it, and loads each storage
+slot from the database when execution first reads it. Use REVM itself for full transaction validation, fee and nonce
 accounting, contract creation, and complete state access. Access lists, blob
 hashes, and custom native configuration are tracked in [#2](https://github.com/evmts/guillotine-rs/issues/2).
 

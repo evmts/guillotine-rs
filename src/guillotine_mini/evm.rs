@@ -5,9 +5,11 @@
 //!
 //! The adapter executes calls and returns native execution gas, output, logs,
 //! and changed storage slots. It seeds caller and destination account data,
-//! including destination storage slots 0 through 9.
+//! loads each nested call target's balance, nonce and code from the database
+//! when execution first calls it, and loads each storage slot when execution
+//! first reads it.
 //!
-//! Complete transaction accounting and dynamic state loading are tracked in
+//! Complete transaction accounting and dynamic account loading are tracked in
 //! [issue #2](https://github.com/evmts/guillotine-rs/issues/2).
 //!
 //! # Examples
@@ -189,19 +191,6 @@ where
             database_bridge::sync_account_to_ffi(self.handle, db, contract_addr)?;
         }
 
-        // Sync storage pre-state for the contract
-        // Dynamic state loading is tracked in https://github.com/evmts/guillotine-rs/issues/2.
-        let common_slots: [U256; 10] = std::array::from_fn(U256::from);
-        // SAFETY: the adapter owns the handle and has exclusive access here.
-        unsafe {
-            database_bridge::sync_storage_slots_to_ffi(
-                self.handle,
-                self.ctx.journaled_state.db_mut(),
-                contract_addr,
-                &common_slots,
-            )?;
-        }
-
         // Set bytecode
         let bytecode_set =
             unsafe { ffi::evm_set_bytecode(self.handle, bytecode.as_ptr(), bytecode.len()) };
@@ -261,8 +250,36 @@ where
             );
         }
 
-        // Execute transaction
-        if !unsafe { ffi::evm_execute(self.handle) || ffi::evm_has_result(self.handle) } {
+        // Execute, loading each storage slot and each call target from the
+        // database on first access.
+        let mut loader = database_bridge::StorageLoader::new(self.ctx.journaled_state.db_mut());
+        // SAFETY: `loader` outlives execution, and both loaders are cleared before it drops.
+        let completed = unsafe {
+            let context = (&raw mut loader).cast();
+            if !ffi::evm_set_storage_loader(
+                self.handle,
+                Some(database_bridge::StorageLoader::<DB>::load),
+                context,
+            ) {
+                return Err(EvmAdapterError::Ffi("evm_set_storage_loader"));
+            }
+            if !ffi::evm_set_account_loader(
+                self.handle,
+                Some(database_bridge::StorageLoader::<DB>::load_account),
+                context,
+            ) {
+                ffi::evm_set_storage_loader(self.handle, None, std::ptr::null_mut());
+                return Err(EvmAdapterError::Ffi("evm_set_account_loader"));
+            }
+            let completed = ffi::evm_execute(self.handle) || ffi::evm_has_result(self.handle);
+            ffi::evm_set_storage_loader(self.handle, None, std::ptr::null_mut());
+            ffi::evm_set_account_loader(self.handle, None, std::ptr::null_mut());
+            completed
+        };
+        if let Some(error) = loader.into_error() {
+            return Err(EvmAdapterError::Db(error));
+        }
+        if !completed {
             return Err(EvmAdapterError::Ffi(
                 "evm_execute failed - execution did not complete",
             ));

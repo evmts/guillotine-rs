@@ -1345,6 +1345,9 @@ pub fn sstoreGasCostWithHardfork(
             // First modification in transaction
             if (original == 0) {
                 gas += SstoreSetGas; // 20000
+            } else if (is_berlin_or_later) {
+                // EIP-2929 lowers the reset cost by the cold surcharge charged above.
+                gas += SstoreResetGas - ColdSloadCost; // 2900
             } else {
                 gas += SstoreResetGas; // 5000
             }
@@ -1405,6 +1408,11 @@ test "hardfork gas calculation functions" {
     // Post-Berlin with warm access
     const post_berlin_warm = sstoreGasCostWithHardfork(42, 42, 42, false, true, true);
     try testing.expectEqual(@as(u64, 100), post_berlin_warm);
+
+    // EIP-2929 reset of a non-zero slot: 2900 warm, 2100 + 2900 cold, 5000 before Berlin
+    try testing.expectEqual(@as(u64, 2900), sstoreGasCostWithHardfork(42, 42, 43, false, true, true));
+    try testing.expectEqual(@as(u64, 5000), sstoreGasCostWithHardfork(42, 42, 43, true, true, true));
+    try testing.expectEqual(@as(u64, 5000), sstoreGasCostWithHardfork(42, 42, 43, false, false, true));
 
     // Test precompile gas with hardfork differences
 

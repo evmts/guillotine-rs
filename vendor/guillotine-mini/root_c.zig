@@ -570,6 +570,40 @@ export fn evm_set_storage(
     return false;
 }
 
+/// Load persistent storage on demand when execution reads a slot absent from
+/// native state. Pass a null callback to disable. `evm_reset` clears the loader.
+export fn evm_set_storage_loader(
+    handle: ?*EvmHandle,
+    callback: ?*const fn (context: ?*anyopaque, address: *const [20]u8, slot: *const [32]u8, value_out: *[32]u8) callconv(.c) bool,
+    context: ?*anyopaque,
+) bool {
+    const h = handle orelse return false;
+    const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
+    ctx.evm.storage.loader = if (callback) |load| .{ .context = context, .load = load } else null;
+    return true;
+}
+
+/// Load balance, nonce and code on demand when a call targets an account
+/// without native code state. The callback's code slice must stay valid until
+/// the next callback. Pass a null callback to disable. `evm_reset` clears the loader.
+export fn evm_set_account_loader(
+    handle: ?*EvmHandle,
+    callback: ?*const fn (
+        context: ?*anyopaque,
+        address: *const [20]u8,
+        balance_out: *[32]u8,
+        nonce_out: *u64,
+        code_out: *[*]const u8,
+        code_len_out: *usize,
+    ) callconv(.c) bool,
+    context: ?*anyopaque,
+) bool {
+    const h = handle orelse return false;
+    const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
+    ctx.evm.account_loader = if (callback) |load| .{ .context = context, .load = load } else null;
+    return true;
+}
+
 /// Get storage value for an address
 export fn evm_get_storage(
     handle: ?*EvmHandle,

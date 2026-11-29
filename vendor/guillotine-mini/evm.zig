@@ -109,6 +109,9 @@ pub fn Evm(comptime config: EvmConfig) type {
         // Accumulated logs for current transaction
         logs: std.ArrayList(call_result.Log),
 
+        /// Loader for accounts absent from `code`. See `loadAccount`.
+        account_loader: ?AccountLoader = null,
+
         /// Initialize a new EVM instance
         /// Config provides defaults, but hardfork can be overridden at runtime
         pub fn init(self: *Self, allocator: std.mem.Allocator, h: ?host.HostInterface, hardfork: ?Hardfork, block_context: ?BlockContext, log_level: ?log.LogLevel) void {
@@ -291,6 +294,41 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.access_list_manager.preWarmAddresses(addresses) catch {
                 return errors.CallError.StorageError;
             };
+        }
+
+        /// Synchronous loader for persistent account state. The callback writes
+        /// a 32-byte big-endian balance, the nonce and a code slice that stays
+        /// valid until the next callback, and returns false on failure.
+        pub const AccountLoader = struct {
+            context: ?*anyopaque,
+            load: *const fn (
+                context: ?*anyopaque,
+                address: *const [20]u8,
+                balance_out: *[32]u8,
+                nonce_out: *u64,
+                code_out: *[*]const u8,
+                code_len_out: *usize,
+            ) callconv(.c) bool,
+        };
+
+        /// Load an account through `account_loader` when `code` has no entry for
+        /// it. Balance and nonce already present in native state are kept.
+        pub fn loadAccount(self: *Self, address: primitives.Address) !void {
+            if (self.host != null or self.code.contains(address)) return;
+            const loader = self.account_loader orelse return;
+            var balance_bytes: [32]u8 = undefined;
+            var nonce: u64 = 0;
+            var code_ptr: [*]const u8 = &[_]u8{};
+            var code_len: usize = 0;
+            if (!loader.load(loader.context, &address.bytes, &balance_bytes, &nonce, &code_ptr, &code_len)) {
+                return errors.CallError.StorageError;
+            }
+            const code = if (code_len == 0) &[_]u8{} else try self.arena.allocator().dupe(u8, code_ptr[0..code_len]);
+            try self.code.put(address, code);
+            if (!self.balances.contains(address)) {
+                try self.balances.put(address, std.mem.readInt(u256, &balance_bytes, .big));
+            }
+            if (!self.nonces.contains(address)) try self.nonces.put(address, nonce);
         }
 
         /// Get nonce for an address
@@ -931,6 +969,9 @@ pub fn Evm(comptime config: EvmConfig) type {
             if (self.frames.items.len >= 1024) {
                 return makeFailure(self.arena.allocator(), gas);
             }
+
+            // Load the target's balance, nonce and code before the transfer and code lookup.
+            self.loadAccount(address) catch return makeFailure(self.arena.allocator(), gas);
 
             // Get caller and execution context address based on call type
             // For CALL: caller = current frame's address, execution address = target address

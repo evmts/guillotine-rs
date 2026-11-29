@@ -9,6 +9,27 @@ pub struct EvmHandle {
     _private: [u8; 0],
 }
 
+/// Loads a 32-byte big-endian storage value for a 20-byte address and 32-byte
+/// big-endian slot. Returns false to abort execution with a storage error.
+pub type StorageLoader = unsafe extern "C" fn(
+    context: *mut std::ffi::c_void,
+    address: *const [u8; 20],
+    slot: *const [u8; 32],
+    value_out: *mut [u8; 32],
+) -> bool;
+
+/// Loads the 32-byte big-endian balance, nonce and code of a 20-byte address.
+/// The code must stay valid until the next call. Returns false to abort
+/// execution with a storage error.
+pub type AccountLoader = unsafe extern "C" fn(
+    context: *mut std::ffi::c_void,
+    address: *const [u8; 20],
+    balance_out: *mut [u8; 32],
+    nonce_out: *mut u64,
+    code_out: *mut *const u8,
+    code_len_out: *mut usize,
+) -> bool;
+
 extern "C" {
     /// Create a new EVM instance
     ///
@@ -135,6 +156,27 @@ extern "C" {
         address_bytes: *const u8,
         key_bytes: *const u8,
         value_bytes: *const u8,
+    ) -> bool;
+
+    /// Load storage slots absent from native state through `callback`.
+    ///
+    /// The native EVM calls `callback` with `context` during `evm_execute`.
+    /// Pass `None` to disable. `evm_reset` clears the loader.
+    pub fn evm_set_storage_loader(
+        handle: *mut EvmHandle,
+        callback: Option<StorageLoader>,
+        context: *mut std::ffi::c_void,
+    ) -> bool;
+
+    /// Load accounts that a call targets without native code state through
+    /// `callback`.
+    ///
+    /// The native EVM calls `callback` with `context` during `evm_execute`.
+    /// Pass `None` to disable. `evm_reset` clears the loader.
+    pub fn evm_set_account_loader(
+        handle: *mut EvmHandle,
+        callback: Option<AccountLoader>,
+        context: *mut std::ffi::c_void,
     ) -> bool;
 
     /// Get storage value

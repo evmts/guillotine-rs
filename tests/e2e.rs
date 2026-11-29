@@ -131,6 +131,113 @@ fn storage_clear_reports_original_value_and_preserves_account_info() {
 }
 
 #[test]
+fn slot_twenty_read_and_increment_matches_revm() {
+    use revm::{primitives::U256, ExecuteEvm, MainBuilder};
+
+    // value = SLOAD(20); SSTORE(20, value + 1); return value.
+    let code = Bytecode::new_raw(Bytes::from_static(&[
+        0x60, 0x14, 0x54, 0x80, 0x60, 0x01, 0x01, 0x60, 0x14, 0x55, 0x5f, 0x52, 0x60, 0x20, 0x5f,
+        0xf3,
+    ]));
+    let slot = U256::from(20);
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(CONTRACT, AccountInfo::default().with_code(code));
+    db.insert_account_storage(CONTRACT, slot, U256::from(0x2a)).unwrap();
+    let ctx = || {
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|block| block.basefee = 0)
+            .with_db(db.clone())
+    };
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .gas_price(0)
+        .build()
+        .unwrap();
+
+    let expected = ctx().build_mainnet().transact(tx.clone()).unwrap();
+    let actual = GuillotineMiniEvm::try_new(ctx())
+        .unwrap()
+        .transact(tx)
+        .unwrap();
+
+    assert!(expected.result.is_success(), "{:?}", expected.result);
+    assert!(actual.result.is_success(), "{:?}", actual.result);
+    assert_eq!(actual.result.output(), expected.result.output());
+    assert_eq!(
+        actual.result.output().unwrap().as_ref(),
+        U256::from(0x2a).to_be_bytes::<32>()
+    );
+    // The adapter reports execution gas without the 21,000 intrinsic charge.
+    assert_eq!(
+        actual.result.gas_used() + 21_000,
+        expected.result.gas_used()
+    );
+    let revm_slot = &expected.state[&CONTRACT].storage[&slot];
+    let slot_change = &actual.state[&CONTRACT].storage[&slot];
+    assert_eq!(slot_change.original_value, revm_slot.original_value);
+    assert_eq!(slot_change.present_value, revm_slot.present_value);
+    assert_eq!(slot_change.present_value, U256::from(0x2b));
+}
+
+#[test]
+fn ordinary_nested_read_matches_revm() {
+    use revm::{primitives::U256, ExecuteEvm, MainBuilder};
+
+    let callee = address!("2000000000000000000000000000000000000000");
+    // Callee: return SLOAD(0).
+    let callee_code = Bytecode::new_raw(Bytes::from_static(&[
+        0x5f, 0x54, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3,
+    ]));
+    // Caller: STATICCALL(gas, callee, 0, 0, 0, 32); return memory[0..32].
+    let mut caller_code = vec![0x60, 0x20, 0x5f, 0x5f, 0x5f, 0x73];
+    caller_code.extend_from_slice(callee.as_slice());
+    caller_code.extend_from_slice(&[0x5a, 0xfa, 0x50, 0x60, 0x20, 0x5f, 0xf3]);
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(
+        CONTRACT,
+        AccountInfo::default().with_code(Bytecode::new_raw(caller_code.into())),
+    );
+    db.insert_account_info(callee, AccountInfo::default().with_code(callee_code));
+    db.insert_account_storage(callee, U256::ZERO, U256::from(0x2a))
+        .unwrap();
+    let ctx = || {
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|block| block.basefee = 0)
+            .with_db(db.clone())
+    };
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .gas_price(0)
+        .build()
+        .unwrap();
+
+    let expected = ctx().build_mainnet().transact(tx.clone()).unwrap();
+    let actual = GuillotineMiniEvm::try_new(ctx())
+        .unwrap()
+        .transact(tx)
+        .unwrap();
+
+    assert!(expected.result.is_success(), "{:?}", expected.result);
+    assert!(actual.result.is_success(), "{:?}", actual.result);
+    assert_eq!(
+        expected.result.output().unwrap().as_ref(),
+        U256::from(0x2a).to_be_bytes::<32>()
+    );
+    assert_eq!(actual.result.output(), expected.result.output());
+    // The adapter reports execution gas without the 21,000 intrinsic charge.
+    assert_eq!(
+        actual.result.gas_used() + 21_000,
+        expected.result.gas_used()
+    );
+    // A read changes no storage.
+    assert!(actual.state.is_empty(), "{:?}", actual.state);
+}
+
+#[test]
 fn log_payload_larger_than_four_kib_is_returned_in_full() {
     // LOG0 over 4097 bytes of newly expanded zero-filled memory.
     let code = Bytecode::new_raw(Bytes::from_static(&[0x61, 0x10, 0x01, 0x5f, 0xa0, 0x00]));

@@ -151,6 +151,9 @@ pub fn Handlers(FrameType: type) type {
                 // Precompiles are considered to always exist and should not incur new account cost
                 const is_precompile = precompiles.isPrecompile(call_address, evm.hardfork);
 
+                // The existence check below reads the target's native account state.
+                try evm.loadAccount(call_address);
+
                 // EIP-150: Check if target account exists
                 // If calling non-existent account with value, add account creation cost
                 const target_exists = is_precompile or blk: {

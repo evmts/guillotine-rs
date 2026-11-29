@@ -4,12 +4,14 @@
   [fcff7c3](https://github.com/evmts/guillotine-mini/tree/fcff7c3cdbb320f3e8ddc26e2787a4e51163ed3f),
   the revision previously pinned by the submodule. The adapter carries changes
   to initialize the arena in place, preserve pre-state, free FFI buffers, reset
-  native state between Rust calls, and report storage writes and execution
-  status. The in-place initialization follows the maintained upstream implementation.
+  native state between Rust calls, report storage writes and execution
+  status, load absent storage slots through `evm_set_storage_loader`, and load
+  call targets without native code state through `evm_set_account_loader`. The in-place initialization follows the maintained upstream implementation.
 - `primitives/` contains the Zig primitives, crypto and precompile modules and
   the curve wrappers from [Voltaire
   9fedbe3](https://github.com/evmts/voltaire/tree/9fedbe3e45e098fd0d9f47d3c336e9b2a4c5f402).
-  The Keccak C ABI implementation lives in `src/native_keccak.rs`. The KZG
+  The Keccak C ABI implementation lives in `src/native_keccak.rs`. The SSTORE
+  gas function charges the EIP-2929 reset cost of 2,900 from Berlin onward. The KZG
   precompile verifies the SHA-256 versioned hash and initializes the trusted
   setup on first use.
 - `c-kzg/` contains the Zig bindings and trusted setup from the same Voltaire

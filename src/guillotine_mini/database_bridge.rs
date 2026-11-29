@@ -112,9 +112,8 @@ pub unsafe fn sync_storage_to_ffi<DB: Database>(
 
 /// Synchronize multiple storage slots from REVM Database to guillotine-mini
 ///
-/// This function pre-loads storage values that the contract might read during execution.
-/// Without pre-synchronization, contracts reading existing storage will see zeros instead
-/// of actual values.
+/// This function pre-loads storage values into native state. `GuillotineMiniEvm`
+/// loads slots on demand through [`StorageLoader`] instead.
 ///
 /// # Arguments
 /// * `handle` - FFI handle to EVM instance
@@ -125,10 +124,6 @@ pub unsafe fn sync_storage_to_ffi<DB: Database>(
 /// # Safety
 /// The handle must refer to a live EVM created by `evm_create`. The caller must
 /// have exclusive access to the EVM for the duration of this call.
-///
-/// # Note
-/// This is a temporary solution until callback-based lazy loading is implemented.
-/// Currently, only explicitly pre-synced slots will be available to the contract.
 pub unsafe fn sync_storage_slots_to_ffi<DB: Database>(
     handle: *mut EvmHandle,
     db: &mut DB,
@@ -161,6 +156,123 @@ pub unsafe fn sync_storage_slots_to_ffi<DB: Database>(
     }
 
     Ok(())
+}
+
+/// Native loader context that reads absent storage slots and accounts from a
+/// REVM database.
+///
+/// Pass a pointer to this value with [`StorageLoader::load`] to
+/// `evm_set_storage_loader` and with [`StorageLoader::load_account`] to
+/// `evm_set_account_loader`. The first database error stops further loads and
+/// is kept for the caller.
+pub struct StorageLoader<'a, DB: Database> {
+    db: &'a mut DB,
+    error: Option<DB::Error>,
+    /// Keeps the last loaded code alive until native code copies it.
+    code: revm::primitives::Bytes,
+}
+
+impl<'a, DB: Database> StorageLoader<'a, DB> {
+    /// Create a loader over `db`.
+    pub fn new(db: &'a mut DB) -> Self {
+        Self {
+            db,
+            error: None,
+            code: revm::primitives::Bytes::new(),
+        }
+    }
+
+    /// C ABI callback for `evm_set_account_loader`. A missing account loads
+    /// as zero balance, zero nonce and empty code.
+    ///
+    /// # Safety
+    /// `context` must point to a live, exclusively borrowed `StorageLoader<DB>`,
+    /// and the output pointers must be valid for writes.
+    pub unsafe extern "C" fn load_account(
+        context: *mut std::ffi::c_void,
+        address: *const [u8; 20],
+        balance_out: *mut [u8; 32],
+        nonce_out: *mut u64,
+        code_out: *mut *const u8,
+        code_len_out: *mut usize,
+    ) -> bool {
+        // SAFETY: the caller guarantees the pointer contract above.
+        let (loader, address) = unsafe { (&mut *context.cast::<Self>(), &*address) };
+        if loader.error.is_some() {
+            return false;
+        }
+        let address = super::types::address_from_bytes(address);
+        let info = match loader.db.basic(address) {
+            Ok(info) => info.unwrap_or_default(),
+            Err(error) => {
+                loader.error = Some(error);
+                return false;
+            }
+        };
+        let code = match info.code {
+            Some(code) => code,
+            None if info.code_hash != KECCAK_EMPTY => match loader.db.code_by_hash(info.code_hash)
+            {
+                Ok(code) => code,
+                Err(error) => {
+                    loader.error = Some(error);
+                    return false;
+                }
+            },
+            None => Default::default(),
+        };
+        loader.code = code.original_bytes();
+        // SAFETY: the caller guarantees the output pointers are writable.
+        unsafe {
+            *balance_out = u256_to_be_bytes(&info.balance);
+            *nonce_out = info.nonce;
+            *code_out = loader.code.as_ptr();
+            *code_len_out = loader.code.len();
+        }
+        true
+    }
+
+    /// Return the first database error raised by a load.
+    pub fn into_error(self) -> Option<DB::Error> {
+        self.error
+    }
+
+    /// C ABI callback for `evm_set_storage_loader`.
+    ///
+    /// # Safety
+    /// `context` must point to a live, exclusively borrowed `StorageLoader<DB>`,
+    /// and the byte pointers must be valid for their array lengths.
+    pub unsafe extern "C" fn load(
+        context: *mut std::ffi::c_void,
+        address: *const [u8; 20],
+        slot: *const [u8; 32],
+        value_out: *mut [u8; 32],
+    ) -> bool {
+        // SAFETY: the caller guarantees the pointer contract above.
+        let (loader, address, slot, value_out) = unsafe {
+            (
+                &mut *context.cast::<Self>(),
+                &*address,
+                &*slot,
+                &mut *value_out,
+            )
+        };
+        if loader.error.is_some() {
+            return false;
+        }
+        let address = super::types::address_from_bytes(address);
+        let slot = super::types::u256_from_be_bytes(slot);
+        match loader.db.storage(address, slot) {
+            Ok(value) => {
+                *value_out = u256_to_be_bytes(&value);
+                true
+            }
+            Err(error) => {
+                loader.error = Some(error);
+                false
+            }
+        }
+    }
 }
 
 /// Read storage value back from guillotine-mini FFI
