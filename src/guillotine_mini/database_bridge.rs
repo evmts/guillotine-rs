@@ -211,14 +211,15 @@ impl<'a, DB: Database> StorageLoader<'a, DB> {
         };
         let code = match info.code {
             Some(code) => code,
-            None if info.code_hash != KECCAK_EMPTY => match loader.db.code_by_hash(info.code_hash)
-            {
-                Ok(code) => code,
-                Err(error) => {
-                    loader.error = Some(error);
-                    return false;
+            None if info.code_hash != KECCAK_EMPTY => {
+                match loader.db.code_by_hash(info.code_hash) {
+                    Ok(code) => code,
+                    Err(error) => {
+                        loader.error = Some(error);
+                        return false;
+                    }
                 }
-            },
+            }
             None => Default::default(),
         };
         loader.code = code.original_bytes();

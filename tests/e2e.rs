@@ -142,7 +142,8 @@ fn slot_twenty_read_and_increment_matches_revm() {
     let slot = U256::from(20);
     let mut db = InMemoryDB::default();
     db.insert_account_info(CONTRACT, AccountInfo::default().with_code(code));
-    db.insert_account_storage(CONTRACT, slot, U256::from(0x2a)).unwrap();
+    db.insert_account_storage(CONTRACT, slot, U256::from(0x2a))
+        .unwrap();
     let ctx = || {
         Context::mainnet()
             .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
