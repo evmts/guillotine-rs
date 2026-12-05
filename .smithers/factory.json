@@ -1,0 +1,36 @@
+{
+  "apiVersion": 1,
+  "summary": "High-performance REVM-compatible Rust EVM adapter backed by Zig's guillotine-mini engine.",
+  "contributes": {
+    "triggers": [
+      {
+        "on": "cron",
+        "flow": "gardening",
+        "cron": "30 6 * * *",
+        "timezone": "America/Los_Angeles",
+        "overlap": "skip",
+        "catchUp": "none",
+        "title": "Daily repository gardening"
+      },
+      {
+        "on": "manual",
+        "flow": "gardening",
+        "title": "Run Daily repository gardening"
+      },
+      {
+        "on": "cron",
+        "flow": "deps-rebuild",
+        "cron": "40 4 * * *",
+        "timezone": "America/Los_Angeles",
+        "overlap": "skip",
+        "catchUp": "none",
+        "title": "Daily upstream vendor drift & FFI/Cargo rebuild check"
+      },
+      {
+        "on": "manual",
+        "flow": "deps-rebuild",
+        "title": "Run Daily upstream vendor drift & FFI/Cargo rebuild check"
+      }
+    ]
+  }
+}
