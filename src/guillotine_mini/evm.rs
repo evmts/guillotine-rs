@@ -4,13 +4,14 @@
 //! REVM's Database trait for state management.
 //!
 //! The adapter executes calls and returns native execution gas, output, logs,
-//! and changed storage slots. It seeds caller and destination account data,
-//! loads each nested call target's balance, nonce and code from the database
-//! when execution first calls it, and loads each storage slot when execution
-//! first reads it.
+//! and changed storage slots. It forwards EIP-2930 access lists and EIP-4844
+//! blob versioned hashes, seeds caller and destination account data, loads each
+//! nested call target's balance, nonce and code from the database when
+//! execution first calls it, and loads each storage slot when execution first
+//! reads it.
 //!
-//! Complete transaction accounting and dynamic account loading are tracked in
-//! [issue #2](https://github.com/evmts/guillotine-rs/issues/2).
+//! Complete transaction accounting, contract creation, and native configuration
+//! are tracked in [issue #2](https://github.com/evmts/guillotine-rs/issues/2).
 //!
 //! # Examples
 //!
@@ -250,6 +251,58 @@ where
             );
         }
 
+        // Forward EIP-2930 access list entries (addresses and storage keys).
+        if !tx.access_list.0.is_empty() {
+            let mut addresses = Vec::with_capacity(tx.access_list.0.len() * 20);
+            let mut key_addresses = Vec::new();
+            let mut key_slots = Vec::new();
+            for item in &tx.access_list.0 {
+                addresses.extend_from_slice(item.address.as_slice());
+                for key in &item.storage_keys {
+                    key_addresses.extend_from_slice(item.address.as_slice());
+                    key_slots.extend_from_slice(key.as_slice());
+                }
+            }
+            let addr_count = tx.access_list.0.len();
+            // SAFETY: `self.handle` is live and exclusively borrowed, and `addresses` has `addr_count * 20` bytes.
+            let addrs_set = unsafe {
+                ffi::evm_set_access_list_addresses(self.handle, addresses.as_ptr(), addr_count)
+            };
+            if !addrs_set {
+                return Err(EvmAdapterError::Ffi("evm_set_access_list_addresses"));
+            }
+            let key_count = key_slots.len() / 32;
+            if key_count > 0 {
+                // SAFETY: `key_addresses` has `key_count * 20` bytes and `key_slots` has `key_count * 32` bytes.
+                let keys_set = unsafe {
+                    ffi::evm_set_access_list_storage_keys(
+                        self.handle,
+                        key_addresses.as_ptr(),
+                        key_slots.as_ptr(),
+                        key_count,
+                    )
+                };
+                if !keys_set {
+                    return Err(EvmAdapterError::Ffi("evm_set_access_list_storage_keys"));
+                }
+            }
+        }
+
+        // Forward EIP-4844 blob versioned hashes.
+        if !tx.blob_hashes.is_empty() {
+            let mut hashes = Vec::with_capacity(tx.blob_hashes.len() * 32);
+            for hash in &tx.blob_hashes {
+                hashes.extend_from_slice(hash.as_slice());
+            }
+            // SAFETY: `hashes` has `tx.blob_hashes.len() * 32` bytes.
+            let hashes_set = unsafe {
+                ffi::evm_set_blob_hashes(self.handle, hashes.as_ptr(), tx.blob_hashes.len())
+            };
+            if !hashes_set {
+                return Err(EvmAdapterError::Ffi("evm_set_blob_hashes"));
+            }
+        }
+
         // Execute, loading each storage slot and each call target from the
         // database on first access.
         let mut loader = database_bridge::StorageLoader::new(self.ctx.journaled_state.db_mut());
@@ -347,9 +400,11 @@ where
             }
             let address = types::address_from_bytes(&log_address);
             let topics = topics_buf
-                .chunks_exact(32)
+                .as_chunks::<32>()
+                .0
+                .iter()
                 .take(topics_count)
-                .map(B256::from_slice)
+                .map(|chunk| B256::from(*chunk))
                 .collect();
             let data = LogData::new(topics, Bytes::from(data_buf))
                 .ok_or(EvmAdapterError::Ffi("invalid topics from evm_get_log"))?;

@@ -114,17 +114,7 @@ fn test_wrapper_transact_simple() {
         .unwrap();
 
     eprintln!("WRAPPER TEST: Executing transact()...");
-    let result = evm.transact(tx);
-
-    eprintln!("WRAPPER TEST: transact() returned: {:?}", result.is_ok());
-
-    if let Ok(r) = result {
-        eprintln!(
-            "WRAPPER TEST: Success! gas_used={:?}, is_success={}",
-            r.result.gas_used(),
-            r.result.is_success()
-        );
-    } else {
-        eprintln!("WRAPPER TEST: Error: {:?}", result.err());
-    }
+    let result = evm.transact(tx).expect("transact should succeed");
+    assert!(result.result.is_success(), "{:?}", result.result);
+    assert_eq!(result.result.output().unwrap()[31], 3);
 }

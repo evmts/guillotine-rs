@@ -133,3 +133,22 @@ impl<DbErr: core::fmt::Debug> core::fmt::Display for EvmAdapterError<DbErr> {
 }
 
 impl<DbErr: core::fmt::Debug> std::error::Error for EvmAdapterError<DbErr> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_display_clone_and_eq() {
+        let db_err: EvmAdapterError<&str> = EvmAdapterError::Db("io failed");
+        let ffi_err: EvmAdapterError<&str> = EvmAdapterError::Ffi("evm_create");
+
+        assert_eq!(db_err.clone(), db_err);
+        assert_eq!(ffi_err.clone(), ffi_err);
+        assert_ne!(db_err, ffi_err);
+        assert_eq!(db_err.to_string(), "database error: \"io failed\"");
+        assert_eq!(ffi_err.to_string(), "ffi call failed: evm_create");
+        let _: &dyn std::error::Error = &db_err;
+        let _: &dyn std::error::Error = &ffi_err;
+    }
+}

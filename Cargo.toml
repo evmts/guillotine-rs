@@ -9,7 +9,6 @@ license = "MIT OR Apache-2.0"
 description = "High-performance REVM-compatible EVM execution backed by Zig's guillotine-mini engine with FFI integration"
 repository = "https://github.com/evmts/guillotine-rs"
 documentation = "https://docs.rs/guillotine-rs"
-homepage = "https://github.com/evmts/guillotine-rs"
 readme = "README.md"
 keywords = ["evm", "ethereum", "revm", "blockchain", "virtual-machine"]
 categories = ["cryptography::cryptocurrencies", "development-tools"]

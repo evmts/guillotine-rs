@@ -260,3 +260,639 @@ fn log_payload_larger_than_four_kib_is_returned_in_full() {
     assert!(result.is_success());
     assert_eq!(result.logs()[0].data.data.as_ref(), &[0; 4097]);
 }
+
+#[test]
+fn access_list_prewarms_storage_slot_and_resets_between_calls() {
+    use revm::{
+        context_interface::transaction::{AccessList, AccessListItem},
+        primitives::{B256, U256},
+        ExecuteEvm, MainBuilder,
+    };
+
+    // SLOAD(slot 0x14), store in memory, RETURN 32 bytes.
+    let code = Bytecode::new_raw(Bytes::from_static(&[
+        0x60, 0x14, 0x54, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3,
+    ]));
+    let slot = U256::from(0x14);
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(CONTRACT, AccountInfo::default().with_code(code));
+    db.insert_account_storage(CONTRACT, slot, U256::from(0x77))
+        .unwrap();
+
+    let ctx = || {
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|block| block.basefee = 0)
+            .with_db(db.clone())
+    };
+    let cold_tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .gas_price(0)
+        .build()
+        .unwrap();
+    let warm_tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .gas_price(0)
+        .access_list(AccessList(vec![AccessListItem {
+            address: CONTRACT,
+            storage_keys: vec![B256::from(slot.to_be_bytes::<32>())],
+        }]))
+        .build()
+        .unwrap();
+
+    let mut evm = GuillotineMiniEvm::try_new(ctx()).unwrap();
+    let warm = evm.transact(warm_tx.clone()).unwrap().result;
+    let cold_after_warm = evm.transact(cold_tx.clone()).unwrap().result;
+
+    let revm_warm = ctx().build_mainnet().transact(warm_tx).unwrap().result;
+    let revm_cold = ctx().build_mainnet().transact(cold_tx).unwrap().result;
+
+    assert!(warm.is_success(), "{warm:?}");
+    assert!(cold_after_warm.is_success(), "{cold_after_warm:?}");
+    assert_eq!(warm.output(), revm_warm.output());
+    assert_eq!(cold_after_warm.output(), revm_cold.output());
+    // EIP-2929: pre-warming the slot turns a 2100-gas cold SLOAD into a 100-gas warm SLOAD.
+    assert_eq!(cold_after_warm.gas_used() - warm.gas_used(), 2_000);
+    // REVM adds 21,000 base + 2,400 address + 1,900 storage key intrinsic gas on the warm tx.
+    assert_eq!(
+        warm.gas_used() + 21_000 + 2_400 + 1_900,
+        revm_warm.gas_used()
+    );
+    // Second call on the same adapter must NOT inherit the first call's access list.
+    assert_eq!(cold_after_warm.gas_used() + 21_000, revm_cold.gas_used());
+}
+
+#[test]
+fn access_list_prewarms_call_target_address_matching_revm() {
+    use revm::{
+        context_interface::transaction::{AccessList, AccessListItem},
+        ExecuteEvm, MainBuilder,
+    };
+
+    let callee = address!("2000000000000000000000000000000000000000");
+    // Callee: STOP
+    let callee_code = Bytecode::new_raw(Bytes::from_static(&[0x00]));
+    // Caller: STATICCALL(gas, callee, 0, 0, 0, 0); POP; STOP
+    let mut caller_code = vec![0x5f, 0x5f, 0x5f, 0x5f, 0x73];
+    caller_code.extend_from_slice(callee.as_slice());
+    caller_code.extend_from_slice(&[0x5a, 0xfa, 0x50, 0x00]);
+
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(
+        CONTRACT,
+        AccountInfo::default().with_code(Bytecode::new_raw(caller_code.into())),
+    );
+    db.insert_account_info(callee, AccountInfo::default().with_code(callee_code));
+
+    let ctx = || {
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|block| block.basefee = 0)
+            .with_db(db.clone())
+    };
+    let cold_tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .gas_price(0)
+        .build()
+        .unwrap();
+    let warm_tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .gas_price(0)
+        .access_list(AccessList(vec![AccessListItem {
+            address: callee,
+            storage_keys: vec![],
+        }]))
+        .build()
+        .unwrap();
+
+    let mut evm = GuillotineMiniEvm::try_new(ctx()).unwrap();
+    let warm = evm.transact(warm_tx.clone()).unwrap().result;
+    let cold = evm.transact(cold_tx.clone()).unwrap().result;
+    let revm_warm = ctx().build_mainnet().transact(warm_tx).unwrap().result;
+
+    assert!(warm.is_success(), "{warm:?}");
+    assert!(cold.is_success(), "{cold:?}");
+    // Pre-warming the callee address saves 2500 gas (2600 cold -> 100 warm).
+    assert_eq!(cold.gas_used() - warm.gas_used(), 2_500);
+    assert_eq!(warm.gas_used() + 21_000 + 2_400, revm_warm.gas_used());
+}
+
+#[test]
+fn eip4844_blob_hashes_match_revm_and_reset_between_calls() {
+    use revm::{primitives::b256, ExecuteEvm, MainBuilder};
+
+    // Return 96 bytes: BLOBHASH(0) || BLOBHASH(1) || BLOBHASH(2)
+    let code = Bytecode::new_raw(Bytes::from_static(&[
+        0x5f, 0x49, 0x5f, 0x52, // BLOBHASH(0) -> mem[0..32]
+        0x60, 0x01, 0x49, 0x60, 0x20, 0x52, // BLOBHASH(1) -> mem[32..64]
+        0x60, 0x02, 0x49, 0x60, 0x40, 0x52, // BLOBHASH(2) -> mem[64..96] (OOB -> 0)
+        0x60, 0x60, 0x5f, 0xf3, // RETURN(0, 96)
+    ]));
+    let hash0 = b256!("01000000000000000000000000000000000000000000000000000000000000aa");
+    let hash1 = b256!("01000000000000000000000000000000000000000000000000000000000000bb");
+    let sender = address!("a94f5374fce5edbc8e2a8697c15331677e6ebf0b");
+
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(CONTRACT, AccountInfo::default().with_code(code));
+    db.insert_account_info(
+        sender,
+        AccountInfo {
+            balance: revm::primitives::U256::from(1_000_000_000_000_000_000_u128),
+            ..Default::default()
+        },
+    );
+
+    for spec in [SpecId::CANCUN, SpecId::PRAGUE] {
+        let ctx = || {
+            Context::mainnet()
+                .modify_cfg_chained(|cfg| cfg.spec = spec)
+                .modify_block_chained(|block| block.basefee = 0)
+                .with_db(db.clone())
+        };
+        let tx_with_blobs = TxEnv::builder()
+            .caller(sender)
+            .kind(TxKind::Call(CONTRACT))
+            .gas_limit(100_000)
+            .gas_price(0)
+            .max_fee_per_blob_gas(1_000_000_000)
+            .blob_hashes(vec![hash0, hash1])
+            .build()
+            .unwrap();
+        let tx_without_blobs = TxEnv::builder()
+            .caller(sender)
+            .kind(TxKind::Call(CONTRACT))
+            .gas_limit(100_000)
+            .gas_price(0)
+            .build()
+            .unwrap();
+
+        let revm_out = ctx()
+            .build_mainnet()
+            .transact(tx_with_blobs.clone())
+            .unwrap()
+            .result;
+        let mut evm = GuillotineMiniEvm::try_new(ctx()).unwrap();
+        let actual = evm.transact(tx_with_blobs).unwrap().result;
+        assert!(actual.is_success(), "{actual:?}");
+        assert_eq!(actual.output(), revm_out.output());
+
+        let out = actual.output().unwrap();
+        assert_eq!(&out[0..32], hash0.as_slice());
+        assert_eq!(&out[32..64], hash1.as_slice());
+        assert_eq!(&out[64..96], &[0u8; 32]);
+
+        // Subsequent call without blob hashes must see all zeros (reset isolation).
+        let after_reset = evm.transact(tx_without_blobs).unwrap().result;
+        assert!(after_reset.is_success(), "{after_reset:?}");
+        assert_eq!(after_reset.output().unwrap().as_ref(), &[0u8; 96]);
+    }
+}
+
+#[test]
+fn blobhash_opcode_reverts_before_cancun() {
+    // PUSH1 0, BLOBHASH, STOP — invalid opcode on Shanghai.
+    let code = Bytecode::new_raw(Bytes::from_static(&[0x60, 0x00, 0x49, 0x00]));
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(CONTRACT, AccountInfo::default().with_code(code));
+    let ctx = Context::mainnet()
+        .modify_cfg_chained(|cfg| cfg.spec = SpecId::SHANGHAI)
+        .with_db(db);
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+    let result = GuillotineMiniEvm::try_new(ctx)
+        .unwrap()
+        .transact(tx)
+        .unwrap()
+        .result;
+    assert!(!result.is_success(), "BLOBHASH must fail on Shanghai");
+}
+
+#[test]
+fn gas_limit_above_i64_max_returns_ffi_error() {
+    use guillotine_rs::EvmAdapterError;
+
+    let ctx = Context::mainnet().modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN);
+    let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit((i64::MAX as u64) + 1)
+        .build()
+        .unwrap();
+    let err = evm.transact(tx).unwrap_err();
+    assert_eq!(
+        err,
+        EvmAdapterError::Ffi("gas limit exceeds the native range")
+    );
+}
+
+#[test]
+fn all_supported_hardforks_construct_cleanly() {
+    let specs = [
+        SpecId::FRONTIER,
+        SpecId::FRONTIER_THAWING,
+        SpecId::HOMESTEAD,
+        SpecId::DAO_FORK,
+        SpecId::TANGERINE,
+        SpecId::SPURIOUS_DRAGON,
+        SpecId::BYZANTIUM,
+        SpecId::CONSTANTINOPLE,
+        SpecId::PETERSBURG,
+        SpecId::ISTANBUL,
+        SpecId::MUIR_GLACIER,
+        SpecId::BERLIN,
+        SpecId::LONDON,
+        SpecId::ARROW_GLACIER,
+        SpecId::GRAY_GLACIER,
+        SpecId::MERGE,
+        SpecId::SHANGHAI,
+        SpecId::CANCUN,
+        SpecId::PRAGUE,
+        SpecId::OSAKA,
+    ];
+    for spec in specs {
+        let ctx = Context::mainnet().modify_cfg_chained(|cfg| cfg.spec = spec);
+        let evm = GuillotineMiniEvm::try_new(ctx);
+        assert!(evm.is_ok(), "failed to construct for spec {spec:?}");
+    }
+}
+
+#[test]
+fn database_errors_propagate_from_basic_code_and_loaders() {
+    use guillotine_rs::EvmAdapterError;
+    use revm::{
+        database_interface::{DBErrorMarker, Database},
+        primitives::{B256, U256},
+    };
+    use std::fmt;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TestDbError(&'static str);
+
+    impl fmt::Display for TestDbError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+    impl std::error::Error for TestDbError {}
+    impl DBErrorMarker for TestDbError {}
+
+    #[derive(Clone, Copy)]
+    enum FailMode {
+        None,
+        Basic(Address),
+        CodeByHash,
+        Storage(Address, U256),
+    }
+
+    struct FaultyDb {
+        inner: InMemoryDB,
+        fail: FailMode,
+    }
+
+    impl Database for FaultyDb {
+        type Error = TestDbError;
+
+        fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
+            if let FailMode::Basic(target) = self.fail {
+                if address == target {
+                    return Err(TestDbError("basic failed"));
+                }
+            }
+            Ok(self.inner.basic(address).unwrap())
+        }
+
+        fn code_by_hash(&mut self, code_hash: B256) -> Result<Bytecode, Self::Error> {
+            if matches!(self.fail, FailMode::CodeByHash) {
+                return Err(TestDbError("code_by_hash failed"));
+            }
+            Ok(self.inner.code_by_hash(code_hash).unwrap())
+        }
+
+        fn storage(&mut self, address: Address, index: U256) -> Result<U256, Self::Error> {
+            if let FailMode::Storage(target, slot) = self.fail {
+                if address == target && index == slot {
+                    return Err(TestDbError("storage failed"));
+                }
+            }
+            Ok(self.inner.storage(address, index).unwrap())
+        }
+
+        fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
+            Ok(self.inner.block_hash(number).unwrap())
+        }
+    }
+
+    let callee = address!("2000000000000000000000000000000000000000");
+    // Caller: STATICCALL(gas, callee, 0, 0, 0, 0); POP; SLOAD(5); STOP
+    let mut caller_code = vec![0x5f, 0x5f, 0x5f, 0x5f, 0x73];
+    caller_code.extend_from_slice(callee.as_slice());
+    caller_code.extend_from_slice(&[0x5a, 0xfa, 0x50, 0x60, 0x05, 0x54, 0x50, 0x00]);
+    let caller_bytes = Bytes::from(caller_code);
+    let caller_hash = revm::primitives::keccak256(&caller_bytes);
+
+    let mut base = InMemoryDB::default();
+    base.insert_account_info(
+        CONTRACT,
+        AccountInfo {
+            code_hash: caller_hash,
+            code: None, // forces code_by_hash lookup
+            ..Default::default()
+        },
+    );
+    base.cache
+        .contracts
+        .insert(caller_hash, Bytecode::new_raw(caller_bytes));
+    base.insert_account_info(
+        callee,
+        AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from_static(&[0x00]))),
+    );
+
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+
+    // 1. Top-level basic() error
+    let ctx = Context::mainnet()
+        .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+        .with_db(FaultyDb {
+            inner: base.clone(),
+            fail: FailMode::Basic(CONTRACT),
+        });
+    let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+    assert_eq!(
+        evm.transact(tx.clone()).unwrap_err(),
+        EvmAdapterError::Db(TestDbError("basic failed"))
+    );
+
+    // 2. Top-level code_by_hash() error
+    evm.ctx.journaled_state.database.fail = FailMode::CodeByHash;
+    assert_eq!(
+        evm.transact(tx.clone()).unwrap_err(),
+        EvmAdapterError::Db(TestDbError("code_by_hash failed"))
+    );
+
+    // 3. Nested account loader error (basic() on callee during STATICCALL)
+    evm.ctx.journaled_state.database.fail = FailMode::Basic(callee);
+    assert_eq!(
+        evm.transact(tx.clone()).unwrap_err(),
+        EvmAdapterError::Db(TestDbError("basic failed"))
+    );
+
+    // 4. Lazy storage loader error (storage() on slot 5 during SLOAD)
+    evm.ctx.journaled_state.database.fail = FailMode::Storage(CONTRACT, U256::from(5));
+    assert_eq!(
+        evm.transact(tx.clone()).unwrap_err(),
+        EvmAdapterError::Db(TestDbError("storage failed"))
+    );
+
+    // 5. Adapter recovers cleanly once database errors clear
+    evm.ctx.journaled_state.database.fail = FailMode::None;
+    let recovered = evm.transact(tx).unwrap();
+    assert!(recovered.result.is_success());
+}
+
+#[test]
+fn lazy_code_by_hash_resolves_top_level_and_nested_calls() {
+    use revm::primitives::U256;
+
+    let callee = address!("2000000000000000000000000000000000000000");
+    // Callee: return 0x99
+    let callee_bytes = Bytes::from_static(&[0x60, 0x99, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]);
+    let callee_hash = revm::primitives::keccak256(&callee_bytes);
+
+    // Caller: STATICCALL(gas, callee, 0, 0, 0, 32); RETURN(0, 32)
+    let mut caller_vec = vec![0x60, 0x20, 0x5f, 0x5f, 0x5f, 0x73];
+    caller_vec.extend_from_slice(callee.as_slice());
+    caller_vec.extend_from_slice(&[0x5a, 0xfa, 0x50, 0x60, 0x20, 0x5f, 0xf3]);
+    let caller_bytes = Bytes::from(caller_vec);
+    let caller_hash = revm::primitives::keccak256(&caller_bytes);
+
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(
+        CONTRACT,
+        AccountInfo {
+            code_hash: caller_hash,
+            code: None,
+            ..Default::default()
+        },
+    );
+    db.insert_account_info(
+        callee,
+        AccountInfo {
+            code_hash: callee_hash,
+            code: None,
+            ..Default::default()
+        },
+    );
+    db.cache
+        .contracts
+        .insert(caller_hash, Bytecode::new_raw(caller_bytes));
+    db.cache
+        .contracts
+        .insert(callee_hash, Bytecode::new_raw(callee_bytes));
+
+    let ctx = Context::mainnet()
+        .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+        .with_db(db);
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+    let result = GuillotineMiniEvm::try_new(ctx)
+        .unwrap()
+        .transact(tx)
+        .unwrap()
+        .result;
+    assert!(result.is_success(), "{result:?}");
+    assert_eq!(
+        result.output().unwrap().as_ref(),
+        U256::from(0x99).to_be_bytes::<32>()
+    );
+}
+
+#[test]
+fn revert_preserves_payload_and_discards_storage_writes() {
+    use revm::context_interface::result::ExecutionResult;
+
+    // SSTORE(0, 1); MSTORE(0, 0xdeadbeef); REVERT(28, 4)
+    let code = Bytecode::new_raw(Bytes::from_static(&[
+        0x60, 0x01, 0x5f, 0x55, // SSTORE(0, 1)
+        0x63, 0xde, 0xad, 0xbe, 0xef, 0x5f, 0x52, // MSTORE(0, 0xdeadbeef)
+        0x60, 0x04, 0x60, 0x1c, 0xfd, // REVERT(28, 4)
+    ]));
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(CONTRACT, AccountInfo::default().with_code(code));
+    let ctx = Context::mainnet()
+        .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+        .with_db(db);
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+
+    let outcome = GuillotineMiniEvm::try_new(ctx)
+        .unwrap()
+        .transact(tx)
+        .unwrap();
+    match outcome.result {
+        ExecutionResult::Revert { output, gas_used } => {
+            assert!(gas_used > 0);
+            assert_eq!(output.as_ref(), &[0xde, 0xad, 0xbe, 0xef]);
+        }
+        other => panic!("expected Revert, got {other:?}"),
+    }
+    assert!(
+        outcome.state.is_empty(),
+        "reverted call must not report storage writes: {:?}",
+        outcome.state
+    );
+}
+
+#[test]
+fn eoa_call_succeeds_with_empty_output_and_zero_execution_gas() {
+    let eoa = address!("3000000000000000000000000000000000000000");
+    let ctx = Context::mainnet().modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN);
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(eoa))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+    let outcome = GuillotineMiniEvm::try_new(ctx)
+        .unwrap()
+        .transact(tx)
+        .unwrap();
+    assert!(outcome.result.is_success());
+    assert!(outcome.result.output().unwrap().is_empty());
+    assert_eq!(outcome.result.gas_used(), 0);
+    assert!(outcome.state.is_empty());
+}
+
+#[test]
+fn log_with_four_topics_and_payload_preserves_all_fields() {
+    use revm::primitives::U256;
+
+    // MSTORE(0, 0x11223344); LOG4(offset=28, size=4, t1=1, t2=2, t3=3, t4=4); STOP
+    let code = Bytecode::new_raw(Bytes::from_static(&[
+        0x63, 0x11, 0x22, 0x33, 0x44, 0x5f, 0x52, // MSTORE(0, 0x11223344)
+        0x60, 0x04, // topic4 = 4
+        0x60, 0x03, // topic3 = 3
+        0x60, 0x02, // topic2 = 2
+        0x60, 0x01, // topic1 = 1
+        0x60, 0x04, // size = 4
+        0x60, 0x1c, // offset = 28
+        0xa4, // LOG4
+        0x00, // STOP
+    ]));
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(CONTRACT, AccountInfo::default().with_code(code));
+    let ctx = Context::mainnet()
+        .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+        .with_db(db);
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+    let result = GuillotineMiniEvm::try_new(ctx)
+        .unwrap()
+        .transact(tx)
+        .unwrap()
+        .result;
+    assert!(result.is_success(), "{result:?}");
+    let logs = result.logs();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].address, CONTRACT);
+    assert_eq!(logs[0].data.topics().len(), 4);
+    for (idx, topic) in logs[0].data.topics().iter().enumerate() {
+        assert_eq!(
+            topic.as_slice(),
+            U256::from((idx + 1) as u64).to_be_bytes::<32>().as_slice()
+        );
+    }
+    assert_eq!(logs[0].data.data.as_ref(), &[0x11, 0x22, 0x33, 0x44]);
+}
+
+#[test]
+fn transient_storage_is_isolated_across_transactions() {
+    use revm::primitives::U256;
+
+    // val = TLOAD(0); TSTORE(0, 0x42); new_val = TLOAD(0);
+    // MSTORE(0, val); MSTORE(32, new_val); RETURN(0, 64)
+    let code = Bytecode::new_raw(Bytes::from_static(&[
+        0x5f, 0x5c, 0x5f, 0x52, // MSTORE(0, TLOAD(0))
+        0x60, 0x42, 0x5f, 0x5d, // TSTORE(0, 0x42)
+        0x5f, 0x5c, 0x60, 0x20, 0x52, // MSTORE(32, TLOAD(0))
+        0x60, 0x40, 0x5f, 0xf3, // RETURN(0, 64)
+    ]));
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(CONTRACT, AccountInfo::default().with_code(code));
+    let ctx = Context::mainnet()
+        .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+        .with_db(db);
+    let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+
+    for _ in 0..2 {
+        let res = evm.transact(tx.clone()).unwrap().result;
+        assert!(res.is_success(), "{res:?}");
+        let out = res.output().unwrap();
+        assert_eq!(&out[0..32], &[0u8; 32], "TLOAD must start zero on every tx");
+        assert_eq!(
+            &out[32..64],
+            U256::from(0x42).to_be_bytes::<32>().as_slice(),
+            "TSTORE must be visible within the same tx"
+        );
+    }
+}
+
+#[test]
+fn ffi_set_access_list_storage_keys_handles_null_empty_and_packed_pairs() {
+    use guillotine_rs::guillotine_mini::ffi;
+    use std::ptr;
+
+    unsafe {
+        assert!(!ffi::evm_set_access_list_storage_keys(
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+            0
+        ));
+
+        let handle = ffi::evm_create(b"Cancun".as_ptr(), 6, 0);
+        assert!(!handle.is_null());
+
+        let addr = CONTRACT.0 .0;
+        let mut slot = [0u8; 32];
+        slot[31] = 0x14;
+        assert!(ffi::evm_set_access_list_addresses(handle, addr.as_ptr(), 1));
+        assert!(ffi::evm_set_access_list_storage_keys(
+            handle,
+            addr.as_ptr(),
+            slot.as_ptr(),
+            1
+        ));
+        assert!(ffi::evm_set_access_list_storage_keys(
+            handle,
+            ptr::null(),
+            ptr::null(),
+            0
+        ));
+        assert!(ffi::evm_set_access_list_addresses(handle, ptr::null(), 0));
+        ffi::evm_destroy(handle);
+    }
+}

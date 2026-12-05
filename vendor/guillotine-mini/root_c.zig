@@ -155,6 +155,18 @@ export fn evm_reset(handle: ?*EvmHandle) void {
     const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
     const hardfork = ctx.evm.hardfork;
     ctx.result = null;
+    if (ctx.access_list_addresses.len > 0) {
+        allocator.free(ctx.access_list_addresses);
+        ctx.access_list_addresses = &[_]Address{};
+    }
+    if (ctx.access_list_storage_keys.len > 0) {
+        allocator.free(ctx.access_list_storage_keys);
+        ctx.access_list_storage_keys = &[_]AccessListStorageKey{};
+    }
+    if (ctx.blob_versioned_hashes) |hashes| {
+        allocator.free(hashes);
+        ctx.blob_versioned_hashes = null;
+    }
     ctx.evm.deinit();
     Evm.init(ctx.evm, allocator, null, hardfork, null, null);
 }
@@ -300,13 +312,11 @@ export fn evm_set_access_list_addresses(
     if (handle) |h| {
         const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
 
-        // Free old access list if any
-        if (ctx.access_list_addresses.len > 0) {
-            allocator.free(ctx.access_list_addresses);
-        }
-
         if (count == 0) {
-            ctx.access_list_addresses = &[_]Address{};
+            if (ctx.access_list_addresses.len > 0) {
+                allocator.free(ctx.access_list_addresses);
+                ctx.access_list_addresses = &[_]Address{};
+            }
             return true;
         }
 
@@ -316,6 +326,9 @@ export fn evm_set_access_list_addresses(
             @memcpy(&addr_list[i].bytes, addresses[i * 20 .. (i + 1) * 20]);
         }
 
+        if (ctx.access_list_addresses.len > 0) {
+            allocator.free(ctx.access_list_addresses);
+        }
         ctx.access_list_addresses = addr_list;
         return true;
     }
@@ -332,13 +345,11 @@ export fn evm_set_access_list_storage_keys(
     if (handle) |h| {
         const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
 
-        // Free old storage keys if any
-        if (ctx.access_list_storage_keys.len > 0) {
-            allocator.free(ctx.access_list_storage_keys);
-        }
-
         if (count == 0) {
-            ctx.access_list_storage_keys = &[_]AccessListStorageKey{};
+            if (ctx.access_list_storage_keys.len > 0) {
+                allocator.free(ctx.access_list_storage_keys);
+                ctx.access_list_storage_keys = &[_]AccessListStorageKey{};
+            }
             return true;
         }
 
@@ -358,6 +369,9 @@ export fn evm_set_access_list_storage_keys(
             keys[i] = .{ .address = addr.bytes, .slot = slot };
         }
 
+        if (ctx.access_list_storage_keys.len > 0) {
+            allocator.free(ctx.access_list_storage_keys);
+        }
         ctx.access_list_storage_keys = keys;
         return true;
     }
@@ -373,13 +387,11 @@ export fn evm_set_blob_hashes(
     if (handle) |h| {
         const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
 
-        // Free old blob hashes if any
-        if (ctx.blob_versioned_hashes) |old_hashes| {
-            allocator.free(old_hashes);
-        }
-
         if (count == 0) {
-            ctx.blob_versioned_hashes = null;
+            if (ctx.blob_versioned_hashes) |old_hashes| {
+                allocator.free(old_hashes);
+                ctx.blob_versioned_hashes = null;
+            }
             return true;
         }
 
@@ -389,6 +401,9 @@ export fn evm_set_blob_hashes(
             @memcpy(&hash_list[i], hashes[i * 32 .. (i + 1) * 32]);
         }
 
+        if (ctx.blob_versioned_hashes) |old_hashes| {
+            allocator.free(old_hashes);
+        }
         ctx.blob_versioned_hashes = hash_list;
         return true;
     }
@@ -453,9 +468,7 @@ export fn evm_execute(handle: ?*EvmHandle) bool {
         // Set bytecode, access list, and blob hashes
         ctx.evm.setBytecode(ctx.bytecode);
         ctx.evm.setAccessList(access_list);
-        if (ctx.blob_versioned_hashes) |hashes| {
-            ctx.evm.setBlobVersionedHashes(hashes);
-        }
+        ctx.evm.setBlobVersionedHashes(ctx.blob_versioned_hashes orelse &[_][32]u8{});
 
         const result = ctx.evm.call(call_params);
 

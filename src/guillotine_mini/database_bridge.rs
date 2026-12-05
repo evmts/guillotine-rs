@@ -314,3 +314,63 @@ pub unsafe fn read_storage_from_ffi(
 
     Ok(super::types::u256_from_be_bytes(&value_bytes))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use revm::{database::InMemoryDB, primitives::address};
+    use std::ptr;
+
+    #[test]
+    fn null_handle_is_rejected_without_dereference() {
+        let mut db = InMemoryDB::default();
+        let addr = address!("1000000000000000000000000000000000000000");
+        let slots = [U256::ZERO, U256::from(1)];
+
+        unsafe {
+            assert_eq!(
+                sync_account_to_ffi(ptr::null_mut(), &mut db, addr),
+                Err(EvmAdapterError::Ffi("null handle"))
+            );
+            assert_eq!(
+                sync_storage_to_ffi(ptr::null_mut(), &mut db, addr, U256::ZERO),
+                Err(EvmAdapterError::Ffi("null handle"))
+            );
+            assert_eq!(
+                sync_storage_slots_to_ffi(ptr::null_mut(), &mut db, addr, &slots),
+                Err(EvmAdapterError::Ffi("null handle"))
+            );
+            assert_eq!(
+                read_storage_from_ffi(ptr::null_mut(), addr, U256::ZERO),
+                Err("null handle in read_storage_from_ffi")
+            );
+        }
+    }
+
+    #[test]
+    fn sync_and_read_storage_slots_round_trip() {
+        let addr = address!("1000000000000000000000000000000000000000");
+        let slot_a = U256::from(7);
+        let slot_b = U256::MAX;
+        let val_a = U256::from(0xdead_beef_u64);
+        let val_b = U256::from(0xcafe_babe_u64);
+
+        let mut db = InMemoryDB::default();
+        db.insert_account_storage(addr, slot_a, val_a).unwrap();
+        db.insert_account_storage(addr, slot_b, val_b).unwrap();
+
+        let handle = unsafe { super::super::ffi::evm_create(b"Cancun".as_ptr(), 6, 0) };
+        assert!(!handle.is_null());
+
+        unsafe {
+            sync_storage_slots_to_ffi(handle, &mut db, addr, &[slot_a, slot_b]).unwrap();
+            assert_eq!(read_storage_from_ffi(handle, addr, slot_a), Ok(val_a));
+            assert_eq!(read_storage_from_ffi(handle, addr, slot_b), Ok(val_b));
+            assert_eq!(
+                read_storage_from_ffi(handle, addr, U256::from(99)),
+                Ok(U256::ZERO)
+            );
+            super::super::ffi::evm_destroy(handle);
+        }
+    }
+}

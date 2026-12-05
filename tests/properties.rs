@@ -1,5 +1,6 @@
 use guillotine_rs::guillotine_mini::types::{
-    address_from_bytes, address_to_bytes, u256_from_be_bytes, u256_to_be_bytes,
+    address_from_bytes, address_to_bytes, bytes_from_slice, bytes_to_slice, i64_to_u64_gas,
+    u256_from_be_bytes, u256_to_be_bytes,
 };
 use guillotine_rs::GuillotineMiniEvm;
 use proptest::prelude::*;
@@ -10,6 +11,38 @@ use revm::{
     state::{AccountInfo, Bytecode},
     Context, MainContext,
 };
+
+fn run_binary_opcode(opcode: u8, top: [u8; 32], second: [u8; 32]) -> Vec<u8> {
+    let address = address!("1000000000000000000000000000000000000000");
+    // Stack is LIFO: push `second` first, then `top`, so `top` is pop[0] and `second` is pop[1].
+    let mut code = Vec::with_capacity(74);
+    code.push(0x7f);
+    code.extend_from_slice(&second);
+    code.push(0x7f);
+    code.extend_from_slice(&top);
+    code.extend_from_slice(&[opcode, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]);
+
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(
+        address,
+        AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from(code))),
+    );
+    let ctx = Context::mainnet()
+        .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+        .with_db(db);
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(address))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+    let result = GuillotineMiniEvm::try_new(ctx)
+        .unwrap()
+        .transact(tx)
+        .unwrap()
+        .result;
+    assert!(result.is_success(), "{result:?}");
+    result.output().unwrap().to_vec()
+}
 
 proptest! {
     #[test]
@@ -23,22 +56,35 @@ proptest! {
     }
 
     #[test]
+    fn bytes_slice_round_trip(data in prop::collection::vec(any::<u8>(), 0..256)) {
+        let converted = bytes_from_slice(&data);
+        prop_assert_eq!(bytes_to_slice(&converted), data.as_slice());
+    }
+
+    #[test]
+    fn i64_gas_clamps_negatives_to_zero(gas in any::<i64>()) {
+        let expected = if gas < 0 { 0 } else { gas as u64 };
+        prop_assert_eq!(i64_to_u64_gas(gas), expected);
+    }
+
+    #[test]
     fn evm_add_wraps_modulo_2_to_256(a in any::<[u8; 32]>(), b in any::<[u8; 32]>()) {
-        let address = address!("1000000000000000000000000000000000000000");
-        let mut code = vec![0x7f]; // PUSH32 a
-        code.extend_from_slice(&a);
-        code.push(0x7f); // PUSH32 b
-        code.extend_from_slice(&b);
-        code.extend_from_slice(&[0x01, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]);
-
-        let mut db = InMemoryDB::default();
-        db.insert_account_info(address, AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from(code))));
-        let ctx = Context::mainnet().modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN).with_db(db);
-        let tx = TxEnv::builder().kind(TxKind::Call(address)).gas_limit(100_000).build().unwrap();
-        let result = GuillotineMiniEvm::try_new(ctx).unwrap().transact(tx).unwrap().result;
-        prop_assert!(result.is_success());
-
+        let output = run_binary_opcode(0x01, a, b);
         let expected = U256::from_be_bytes(a).wrapping_add(U256::from_be_bytes(b)).to_be_bytes::<32>();
-        prop_assert_eq!(result.output().unwrap().as_ref(), expected.as_slice());
+        prop_assert_eq!(output.as_slice(), expected.as_slice());
+    }
+
+    #[test]
+    fn evm_sub_wraps_modulo_2_to_256(a in any::<[u8; 32]>(), b in any::<[u8; 32]>()) {
+        let output = run_binary_opcode(0x03, a, b);
+        let expected = U256::from_be_bytes(a).wrapping_sub(U256::from_be_bytes(b)).to_be_bytes::<32>();
+        prop_assert_eq!(output.as_slice(), expected.as_slice());
+    }
+
+    #[test]
+    fn evm_xor_matches_bitwise_xor(a in any::<[u8; 32]>(), b in any::<[u8; 32]>()) {
+        let output = run_binary_opcode(0x18, a, b);
+        let expected = (U256::from_be_bytes(a) ^ U256::from_be_bytes(b)).to_be_bytes::<32>();
+        prop_assert_eq!(output.as_slice(), expected.as_slice());
     }
 }

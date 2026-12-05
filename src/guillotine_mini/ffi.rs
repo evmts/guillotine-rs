@@ -105,9 +105,14 @@ extern "C" {
     ) -> bool;
 
     /// Set access list storage keys (EIP-2930)
+    ///
+    /// - `addresses`: Packed 20-byte addresses (`count * 20` bytes)
+    /// - `slots`: Packed 32-byte big-endian storage slots (`count * 32` bytes)
+    /// - `count`: Number of `(address, slot)` pairs
     pub fn evm_set_access_list_storage_keys(
         handle: *mut EvmHandle,
-        keys: *const u8, // Array of (address, key) pairs: 20 + 32 = 52 bytes each
+        addresses: *const u8,
+        slots: *const u8,
         count: usize,
     ) -> bool;
 

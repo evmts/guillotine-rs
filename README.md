@@ -4,6 +4,7 @@
 [![crates.io](https://img.shields.io/crates/v/guillotine-rs)](https://crates.io/crates/guillotine-rs)
 
 Execute EVM calls with [guillotine-mini](https://github.com/evmts/guillotine-mini)
+(the compact reference companion to [Guillotine](https://github.com/evmts/guillotine))
 using REVM 30's context, database, transaction, and result types.
 
 ## Build
@@ -55,11 +56,14 @@ assert_eq!(outcome.result.output().unwrap()[31], 42);
 ```
 
 The adapter returns output, execution gas, logs and changed storage slots. It
-reads the caller and destination from the REVM database, loads each nested call
-target's account when execution first calls it, and loads each storage
-slot from the database when execution first reads it. Use REVM itself for full transaction validation, fee and nonce
-accounting, contract creation, and complete state access. Access lists, blob
-hashes, and custom native configuration are tracked in [#2](https://github.com/evmts/guillotine-rs/issues/2).
+forwards EIP-2930 access lists and EIP-4844 blob versioned hashes, reads the
+caller and destination from the REVM database, loads each nested call target's
+account when execution first calls it, and loads each storage slot from the
+database when execution first reads it. Use REVM itself for full transaction
+validation, fee and nonce accounting, contract creation, and complete state
+access. Remaining parity items (top-level contract creation, full transaction
+accounting, and custom native configuration) are tracked in
+[#2](https://github.com/evmts/guillotine-rs/issues/2).
 
 ## Verify
 
