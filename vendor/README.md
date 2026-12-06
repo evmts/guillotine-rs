@@ -7,9 +7,11 @@
   native state between Rust calls (including clearing access lists and blob
   versioned hashes), allocate-before-free updates for access list and blob hash
   buffers, report storage writes and execution status, load absent storage slots
-  through `evm_set_storage_loader`, and load call targets without native code
-  state through `evm_set_account_loader`. The in-place initialization follows
-  the maintained upstream implementation.
+  through `evm_set_storage_loader`, load call targets without native code
+  state through `evm_set_account_loader`, and use saturating memory-range /
+  gas-addition arithmetic in system/memory/context opcode handlers so oversized
+  `u256` offsets return `OutOfGas` instead of panicking under `ReleaseSafe`. The
+  in-place initialization follows the maintained upstream implementation.
 - `primitives/` contains the Zig primitives, crypto and precompile modules and
   the curve wrappers from [Voltaire
   9fedbe3](https://github.com/evmts/voltaire/tree/9fedbe3e45e098fd0d9f47d3c336e9b2a4c5f402).

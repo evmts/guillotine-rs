@@ -11,7 +11,7 @@ const promptCheck = CiJob.make("gardening-prompt", {
     },
     {
       name: "verify-docs-and-manifests",
-      run: "test -s README.md && test -s vendor/README.md && test -s Cargo.toml && test -s Cargo.lock",
+      run: "test -s README.md && test -s AGENTS.md && test -s SECURITY.md && test -s docs/architecture.md && test -s formal/GuillotineRsFormal.lean && test -s vendor/README.md && test -s Cargo.toml && test -s Cargo.lock",
     },
   ],
 })

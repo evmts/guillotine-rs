@@ -22,6 +22,13 @@ pub fn Handlers(FrameType: type) type {
             return @intCast(words * 32);
         }
 
+        inline fn memoryRangeEnd(offset: u256, length: u256) u64 {
+            if (length == 0) return 0;
+            const off = std.math.cast(u64, offset) orelse return std.math.maxInt(u64);
+            const len = std.math.cast(u64, length) orelse return std.math.maxInt(u64);
+            return off +| len;
+        }
+
         inline fn add_u32(a: u32, b: u32) FrameType.EvmError!u32 {
             return std.math.add(u32, a, b) catch return error.OutOfBounds;
         }
@@ -182,16 +189,12 @@ pub fn Handlers(FrameType: type) type {
             // Per Python reference (gas.py:179-192), calculate_gas_extend_memory processes
             // all memory extensions together, updating current_size between iterations
             // This ensures we only charge for the INCREMENTAL expansion, not double-charge
-            const in_end = if (in_length > 0) @as(u64, @intCast(in_offset)) + @as(u64, @intCast(in_length)) else 0;
-            const out_end = if (out_length > 0) @as(u64, @intCast(out_offset)) + @as(u64, @intCast(out_length)) else 0;
+            const in_end = memoryRangeEnd(in_offset, in_length);
+            const out_end = memoryRangeEnd(out_offset, out_length);
             const max_end = @max(in_end, out_end);
             if (max_end > 0) {
                 const mem_cost = frame.memoryExpansionCost(max_end);
-                gas_cost += mem_cost;
-                // Update memory_size immediately after charging (matches Python behavior)
-                // Python: evm.memory += b"\x00" * extend_memory.expand_by
-                const aligned_size = wordAlignedSize(max_end);
-                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
+                gas_cost = gas_cost +| mem_cost;
             }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
@@ -221,8 +224,12 @@ pub fn Handlers(FrameType: type) type {
             // NOW charge the total cost (extra costs + forwardable gas)
             // Per Python: charge_gas(evm, message_call_gas.cost + extend_memory.cost)
             // where message_call_gas.cost = gas + extra_gas
-            const total_cost = gas_cost + available_gas_without_stipend;
+            const total_cost = gas_cost +| available_gas_without_stipend;
             try frame.consumeGas(total_cost);
+            if (max_end > 0) {
+                const aligned_size = wordAlignedSize(max_end);
+                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
+            }
 
             // Read input data from memory
             var input_data: []const u8 = &.{};
@@ -328,16 +335,12 @@ pub fn Handlers(FrameType: type) type {
             gas_cost += access_cost;
 
             // Calculate memory expansion cost for BOTH input and output regions together
-            const in_end = if (in_length > 0) @as(u64, @intCast(in_offset)) + @as(u64, @intCast(in_length)) else 0;
-            const out_end = if (out_length > 0) @as(u64, @intCast(out_offset)) + @as(u64, @intCast(out_length)) else 0;
+            const in_end = memoryRangeEnd(in_offset, in_length);
+            const out_end = memoryRangeEnd(out_offset, out_length);
             const max_end = @max(in_end, out_end);
             if (max_end > 0) {
                 const mem_cost = frame.memoryExpansionCost(max_end);
-                gas_cost += mem_cost;
-                // Update memory_size immediately after charging (matches Python behavior)
-                // Python: evm.memory += b"\x00" * extend_memory.expand_by
-                const aligned_size = wordAlignedSize(max_end);
-                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
+                gas_cost = gas_cost +| mem_cost;
             }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
@@ -364,8 +367,12 @@ pub fn Handlers(FrameType: type) type {
             // NOW charge the total cost (extra costs + forwardable gas)
             // Per Python: charge_gas(evm, message_call_gas.cost + extend_memory.cost)
             // where message_call_gas.cost = gas + extra_gas
-            const total_cost = gas_cost + available_gas_without_stipend;
+            const total_cost = gas_cost +| available_gas_without_stipend;
             try frame.consumeGas(total_cost);
+            if (max_end > 0) {
+                const aligned_size = wordAlignedSize(max_end);
+                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
+            }
 
             // Read input data from memory
             var input_data: []const u8 = &.{};
@@ -467,16 +474,12 @@ pub fn Handlers(FrameType: type) type {
             gas_cost += access_cost;
 
             // Calculate memory expansion cost for BOTH input and output regions together
-            const in_end = if (in_length > 0) @as(u64, @intCast(in_offset)) + @as(u64, @intCast(in_length)) else 0;
-            const out_end = if (out_length > 0) @as(u64, @intCast(out_offset)) + @as(u64, @intCast(out_length)) else 0;
+            const in_end = memoryRangeEnd(in_offset, in_length);
+            const out_end = memoryRangeEnd(out_offset, out_length);
             const max_end = @max(in_end, out_end);
             if (max_end > 0) {
                 const mem_cost = frame.memoryExpansionCost(max_end);
-                gas_cost += mem_cost;
-                // Update memory_size immediately after charging (matches Python behavior)
-                // Python: evm.memory += b"\x00" * extend_memory.expand_by
-                const aligned_size = wordAlignedSize(max_end);
-                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
+                gas_cost = gas_cost +| mem_cost;
             }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
@@ -497,8 +500,12 @@ pub fn Handlers(FrameType: type) type {
             // NOW charge the total cost (base cost + forwarded gas)
             // Per Python: charge_gas(evm, message_call_gas.cost + extend_memory.cost)
             // where message_call_gas.cost = gas + extra_gas
-            const total_cost = gas_cost + available_gas;
+            const total_cost = gas_cost +| available_gas;
             try frame.consumeGas(total_cost);
+            if (max_end > 0) {
+                const aligned_size = wordAlignedSize(max_end);
+                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
+            }
 
             // Read input data from memory
             var input_data: []const u8 = &.{};
@@ -599,16 +606,12 @@ pub fn Handlers(FrameType: type) type {
             call_gas_cost += access_cost;
 
             // Calculate memory expansion cost for BOTH input and output regions together
-            const in_end = if (in_length > 0) @as(u64, @intCast(in_offset)) + @as(u64, @intCast(in_length)) else 0;
-            const out_end = if (out_length > 0) @as(u64, @intCast(out_offset)) + @as(u64, @intCast(out_length)) else 0;
+            const in_end = memoryRangeEnd(in_offset, in_length);
+            const out_end = memoryRangeEnd(out_offset, out_length);
             const max_end = @max(in_end, out_end);
             if (max_end > 0) {
                 const mem_cost = frame.memoryExpansionCost(max_end);
-                call_gas_cost += mem_cost;
-                // Update memory_size immediately after charging (matches Python behavior)
-                // Python: evm.memory += b"\x00" * extend_memory.expand_by
-                const aligned_size = wordAlignedSize(max_end);
-                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
+                call_gas_cost = call_gas_cost +| mem_cost;
             }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
@@ -629,8 +632,12 @@ pub fn Handlers(FrameType: type) type {
             // NOW charge the total cost (base cost + forwarded gas)
             // Per Python: charge_gas(evm, message_call_gas.cost + extend_memory.cost)
             // where message_call_gas.cost = gas + extra_gas
-            const total_cost = call_gas_cost + available_gas;
+            const total_cost = call_gas_cost +| available_gas;
             try frame.consumeGas(total_cost);
+            if (max_end > 0) {
+                const aligned_size = wordAlignedSize(max_end);
+                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
+            }
 
             // Read input data from memory
             var input_data: []const u8 = &.{};

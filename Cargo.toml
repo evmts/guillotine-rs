@@ -31,3 +31,7 @@ proptest = "1.9"
 [[bench]]
 name = "transaction"
 harness = false
+
+[[bench]]
+name = "evm_bench"
+harness = false

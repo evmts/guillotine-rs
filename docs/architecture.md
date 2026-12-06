@@ -1,0 +1,106 @@
+# Architecture
+
+`guillotine-rs` executes EVM calls using the vendored Zig [`guillotine-mini`](../vendor/README.md) engine while exposing REVM 30's `Context`, `Database`, `TxEnv`, and `ResultAndState` types.
+
+## System Overview
+
+```text
++-----------------------------------------------------------------------+
+| Rust Consumer (REVM 30 types: Context, Database, TxEnv)               |
++-----------------------------------+-----------------------------------+
+                                    |
+                                    v
++-----------------------------------------------------------------------+
+| GuillotineMiniEvm<CTX>  (src/guillotine_mini/evm.rs)                  |
+|  - SpecId -> Hardfork mapping (20 REVM specs -> 19 native forks)      |
+|  - evm_reset() per-transaction isolation                              |
+|  - EIP-2930 access-list & EIP-4844 blob-hash flat C ABI packing       |
+|  - StorageLoader / AccountLoader scoped C callbacks (database_bridge) |
+|  - ExecutionResult + EvmState diff reconstruction                     |
++-----------------------------------+-----------------------------------+
+                                    | C ABI (src/guillotine_mini/ffi.rs)
+                                    | checked by .smithers/scripts/check-ffi-parity.mjs
+                                    v
++-----------------------------------------------------------------------+
+| libguillotine_mini.a  (vendor/guillotine-mini/root_c.zig, Zig 0.15.2) |
+|  - ExecutionContext owning *Evm + flat FFI staging buffers            |
+|  - Evm(.{}) interpreter, journal, EIP-2929/2930/4844 state            |
+|  - Vendored Voltaire primitives & precompiles                         |
++-----------------------------------+-----------------------------------+
+                                    | Static C symbols linked by Cargo
+                                    v
++-----------------------------------------------------------------------+
+| Native Crypto Crates (Rust / C)                                       |
+|  - src/native_keccak.rs -> keccak-asm (keccak256 / keccak256_batch)   |
+|  - vendor/primitives/ffi/bn254_wrapper.rs -> ark-bn254, ark-bls12-381 |
+|  - c-kzg = "=2.1.8" (+ blst) matching vendor/c-kzg/include headers    |
++-----------------------------------------------------------------------+
+```
+
+## 1. FFI & C ABI Boundary
+
+The native boundary consists of 28 `extern "C"` functions declared in [`src/guillotine_mini/ffi.rs`](../src/guillotine_mini/ffi.rs) and exported from [`vendor/guillotine-mini/root_c.zig`](../vendor/guillotine-mini/root_c.zig).
+
+- **Opaque Handle Ownership:** `evm_create` heap-allocates a Zig `ExecutionContext` and an in-place initialized `Evm` instance, returning `*mut EvmHandle` (or `null` on unsupported hardfork, invalid log level `>= 5`, or OOM). `GuillotineMiniEvm<CTX>` owns this pointer exclusively and frees all native allocations in `Drop` via `evm_destroy`.
+- **Concurrency Safety:** `GuillotineMiniEvm` implements `Send` and `Sync` when `CTX` does; every mutating FFI entry point is gated behind `&mut self` on `transact(&mut self, tx)`, guaranteeing single-threaded exclusive access to `handle` during execution.
+- **Primitive Marshaling (`src/guillotine_mini/types.rs`):**
+  - `Address` <-> `[u8; 20]` (raw 20-byte slice)
+  - `U256` <-> `[u8; 32]` (big-endian unsigned 256-bit word)
+  - Gas limit `u64` -> `i64` checked via `i64::try_from`; returned `i64` gas clamped to non-negative `u64` via `gas.max(0) as u64`.
+- **Allocate-Before-Free Updates:** Setters in `root_c.zig` (`evm_set_bytecode`, `evm_set_execution_context`, `evm_set_access_list_addresses`, `evm_set_access_list_storage_keys`, `evm_set_blob_hashes`) allocate and copy replacement buffers before freeing prior buffers, so allocation failure returns `false` without corrupting live context state.
+- **ABI Drift Protection:** `node .smithers/scripts/check-ffi-parity.mjs` parses both `ffi.rs` and `root_c.zig` to fail CI if any symbol name or argument arity diverges.
+- **Reverse Crypto FFI:** Zig precompiles and `KECCAK256` call back into Cargo-linked symbols:
+  - `keccak256` / `keccak256_batch` / `keccak256_output_size` in [`src/native_keccak.rs`](../src/native_keccak.rs) (status codes `0 = SUCCESS`, `1 = INVALID_INPUT`, `2 = INVALID_OUTPUT_SIZE`).
+  - `bn254_*` / `bls12_381_*` in `vendor/primitives/ffi/bn254_wrapper.rs` (`Bn254Result` codes `0..=4`).
+  - `c-kzg` (`=2.1.8`) C symbols verified against vendored headers in `vendor/c-kzg/include`.
+
+## 2. REVM 30 Compatibility Layer
+
+`GuillotineMiniEvm<Context<BLOCK, TX, CFG, DB, JOURNAL, CHAIN>>` integrates directly with REVM 30 traits:
+
+1. **Hardfork Selection (`try_new`):** Maps all 20 supported `revm::primitives::hardfork::SpecId` variants (`FRONTIER` / `FRONTIER_THAWING` -> `"Frontier"`, through `PRAGUE` -> `"Prague"` and `OSAKA` -> `"Osaka"`). Any unknown future spec fails cleanly with `EvmAdapterError::Ffi("unsupported hardfork")`.
+2. **Pre-State & Lazy Database Bridging (`src/guillotine_mini/database_bridge.rs`):**
+   - Eagerly synchronizes `tx.caller` and the target contract account (`balance`, `nonce`, `code` via `basic()` + `code_by_hash()` fallback when `code_hash != KECCAK_EMPTY`).
+   - Registers scoped C ABI callbacks (`StorageLoader::load` and `StorageLoader::load_account`) pointing to a stack-pinned `StorageLoader<'_, DB>` for the duration of `evm_execute`.
+   - When native execution hits an absent storage slot or a nested call target without cached code, Zig invokes the callback, which queries REVM's `DB`, caches any loaded code buffer inside `loader.code` until Zig copies it, and captures the first `DB::Error` while returning `false` to abort execution cleanly.
+   - Both callbacks are unconditionally cleared (`None, null_mut()`) immediately after `evm_execute` returns, before `loader` drops.
+3. **Result & State Diff Mapping:**
+   - Error precedence is strictly deterministic: if `loader.into_error()` is `Some(err)`, `Err(EvmAdapterError::Db(err))` is returned first; otherwise `evm_execute(h) || evm_has_result(h)` distinguishes an engine-produced `ExecutionResult::Revert` from a fatal `EvmAdapterError::Ffi`.
+   - Logs are extracted with a two-step size query (`evm_get_log` with empty buffer to discover `data_len`, then resize and copy), supporting arbitrary log payload sizes (including `> 4 KiB`) and up to 4 32-byte topics.
+   - On success, `evm_get_storage_change_count` / `evm_get_storage_change` iterates native `original_storage` keys, compares final values against REVM `db.storage(addr, slot)`, omits no-op writes (`original == value`), and populates `EvmState` with `EvmStorageSlot::new_changed(original, value, 0)` while preserving original `AccountInfo` (balance/nonce/code).
+   - **Documented Scope:** The adapter reports native execution gas (excluding the 21,000 base transaction intrinsic gas). Full transaction validation, fee/nonce accounting, and top-level `CREATE` parity are tracked in [issue #2](https://github.com/evmts/guillotine-rs/issues/2).
+
+## 3. `evm_reset` State Isolation
+
+A single `GuillotineMiniEvm` handle can execute arbitrarily many sequential transactions without cross-call contamination. At the beginning of every `transact()`, `evm_reset(self.handle)` executes in `vendor/guillotine-mini/root_c.zig`:
+
+1. Snapshots `const hardfork = ctx.evm.hardfork`.
+2. Clears `ctx.result = null`.
+3. Frees and empties `ctx.access_list_addresses`, `ctx.access_list_storage_keys`, and `ctx.blob_versioned_hashes`.
+4. Calls `ctx.evm.deinit()` (releasing native arena, storage maps, balances, nonces, code, logs, refunds, and installed loaders).
+5. Re-initializes `ctx.evm` in place with `Evm.init(ctx.evm, allocator, null, hardfork, null, null)`.
+
+Consequently, `evm_reset` is idempotent and enforces non-interference: two handles sharing a hardfork enter bit-identical clean states after `evm_reset` regardless of prior storage writes, warm access lists, blob hashes, reverts, or logs. This invariant is formally proved in [`formal/GuillotineRsFormal.lean`](../formal/GuillotineRsFormal.lean) and regression-tested in [`tests/e2e.rs`](../tests/e2e.rs) and [`tests/fuzz_ffi.rs`](../tests/fuzz_ffi.rs).
+
+## 4. EIP-2930 Access Lists & EIP-4844 Blob Hashes Wiring
+
+### EIP-2930 Access Lists
+
+REVM represents access lists as `Vec<AccessListItem { address: Address, storage_keys: Vec<B256> }>`. Rather than passing nested pointer graphs across C ABI, `evm.rs` flattens entries into three contiguous byte buffers:
+
+- `addresses`: `addr_count * 20` packed bytes -> `evm_set_access_list_addresses(handle, ptr, addr_count)`
+- `key_addresses`: `key_count * 20` packed bytes and `key_slots`: `key_count * 32` packed big-endian bytes -> `evm_set_access_list_storage_keys(handle, key_addrs_ptr, key_slots_ptr, key_count)` (skipped when `key_count == 0`).
+
+Inside `evm_execute`, `root_c.zig` regroups each address with its matching storage keys into `[]primitives.AccessList.AccessListEntry`, forwards them to `ctx.evm.setAccessList(access_list)`, and frees the temporary grouped slice via `defer`. On Berlin+ hardforks, EIP-2929 warm accounting reduces pre-warmed `SLOAD` cost from 2,100 to 100 gas (-2,000) and pre-warmed `CALL`/`STATICCALL` target access from 2,600 to 100 gas (-2,500).
+
+### EIP-4844 Blob Versioned Hashes
+
+`tx.blob_hashes` is packed into `hashes.len() * 32` contiguous bytes and passed to `evm_set_blob_hashes(handle, ptr, count)`. Inside `evm_execute`, `ctx.evm.setBlobVersionedHashes(ctx.blob_versioned_hashes orelse &[_][32]u8{})` installs the slice for `BLOBHASH` (`0x49`):
+
+- On Cancun+ (`CANCUN`, `PRAGUE`, `OSAKA`), `BLOBHASH(i)` returns `hashes[i]` for `i < count` and the zero word `0x00..00` for `i >= count`.
+- Pre-Cancun (e.g., `SHANGHAI`), `BLOBHASH` executes as an invalid opcode and reverts.
+- `evm_reset` frees and nulls `ctx.blob_versioned_hashes`, ensuring a subsequent non-blob call observes all zeros.
+
+## 5. Build & Packaging Pipeline
+
+`build.rs` verifies `ZIG` resolves to exact Zig `0.15.2`, maps the Rust `TARGET` triple (`{aarch64,x86_64}-{apple-darwin,unknown-linux-gnu}`) to the Zig target, and invokes `zig build -Doptimize=ReleaseSafe` writing `libguillotine_mini.a` (with `bundle_compiler_rt = true`) into `OUT_DIR/zig-out/lib`. When `DOCS_RS` is set, `build.rs` exits early so `docs.rs` builds rustdoc offline without Zig. `scripts/test-package.sh` verifies the exact `.crate` archive in an isolated consumer project exercising Keccak, BLS12-381, and KZG.

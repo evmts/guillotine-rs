@@ -1,0 +1,7 @@
+name = "guillotine_rs_formal"
+version = "0.1.0"
+defaultTargets = ["GuillotineRsFormal"]
+moreLeanArgs = ["-DwarningAsError=true"]
+
+[[lean_lib]]
+name = "GuillotineRsFormal"

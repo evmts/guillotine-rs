@@ -7,6 +7,9 @@ zig-cache/
 .zig-cache/
 zig-out/
 
+# Lean 4 / Lake
+formal/.lake/
+
 # IDE
 .vscode/
 .idea/

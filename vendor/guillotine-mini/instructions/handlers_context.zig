@@ -135,7 +135,7 @@ pub fn Handlers(FrameType: type) type {
             const end_bytes_copy: u64 = @as(u64, dest_off) + @as(u64, len);
             const mem_cost4 = frame.memoryExpansionCost(end_bytes_copy);
             const copy_cost = copyGasCost(len);
-            try frame.consumeGas(GasConstants.GasFastestStep + mem_cost4 + copy_cost);
+            try frame.consumeGas(GasConstants.GasFastestStep +| mem_cost4 +| copy_cost);
 
             // Copy calldata to memory
             var i: u32 = 0;
@@ -169,7 +169,7 @@ pub fn Handlers(FrameType: type) type {
             const end_bytes_code: u64 = @as(u64, dest_off) + @as(u64, len);
             const mem_cost5 = frame.memoryExpansionCost(end_bytes_code);
             const copy_cost = copyGasCost(len);
-            try frame.consumeGas(GasConstants.GasFastestStep + mem_cost5 + copy_cost);
+            try frame.consumeGas(GasConstants.GasFastestStep +| mem_cost5 +| copy_cost);
 
             // Copy code to memory
             var i: u32 = 0;
@@ -261,9 +261,9 @@ pub fn Handlers(FrameType: type) type {
                 var i: u32 = 0;
                 while (i < len) : (i += 1) {
                     const addr = try add_u32(dest, i);
-                    const src_idx = off + i;
+                    const src_idx: u64 = @as(u64, off) + @as(u64, i);
                     // If src_idx is beyond the code length, write 0 (per EVM spec)
-                    const byte = if (src_idx < code.len) code[src_idx] else 0;
+                    const byte = if (src_idx < code.len) code[@intCast(src_idx)] else 0;
                     try frame.writeMemory(addr, byte);
                 }
             } else {
@@ -310,7 +310,7 @@ pub fn Handlers(FrameType: type) type {
             const end_bytes_ret: u64 = @as(u64, dest_off) + @as(u64, len);
             const mem_cost6 = frame.memoryExpansionCost(end_bytes_ret);
             const copy_cost = copyGasCost(len);
-            try frame.consumeGas(GasConstants.GasFastestStep + mem_cost6 + copy_cost);
+            try frame.consumeGas(GasConstants.GasFastestStep +| mem_cost6 +| copy_cost);
 
             // Update memory size after charging for expansion
             const aligned_ret = wordAlignedSize(end_bytes_ret);

@@ -1,0 +1,233 @@
+//! Multi-workload performance benchmark suite for `guillotine-rs`.
+//!
+//! Follows `evmts/benchmark-methodology`: explicit warmup, `std::hint::black_box`,
+//! sorted latency distributions (`p50`, `p95`, `p99`, `mean`), and throughput (`ops/sec`).
+//!
+//! Usage:
+//!   cargo bench --locked --bench evm_bench
+//!   BENCH_ITERS=200 cargo bench --locked --bench evm_bench   # fast CI smoke mode
+
+use guillotine_rs::GuillotineMiniEvm;
+use revm::{
+    context::TxEnv,
+    database::InMemoryDB,
+    primitives::{address, hardfork::SpecId, Bytes, TxKind, U256},
+    state::{AccountInfo, Bytecode},
+    Context, ExecuteEvm, MainBuilder, MainContext,
+};
+use std::{
+    env,
+    hint::black_box,
+    time::{Duration, Instant},
+};
+
+struct Stats {
+    name: &'static str,
+    iters: usize,
+    mean_ns: f64,
+    p50_ns: u128,
+    p95_ns: u128,
+    p99_ns: u128,
+    ops_per_sec: f64,
+}
+
+fn percentile(sorted: &[u128], p: f64) -> u128 {
+    let idx = ((sorted.len() as f64 - 1.0) * p).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+fn run_bench<F, R>(name: &'static str, iters: usize, mut f: F) -> Stats
+where
+    F: FnMut() -> R,
+{
+    let warmup = (iters / 5).clamp(10, 200);
+    for _ in 0..warmup {
+        black_box(f());
+    }
+
+    let mut samples = Vec::with_capacity(iters);
+    let mut total = Duration::ZERO;
+    for _ in 0..iters {
+        let start = Instant::now();
+        black_box(f());
+        let elapsed = start.elapsed();
+        total += elapsed;
+        samples.push(elapsed.as_nanos());
+    }
+
+    samples.sort_unstable();
+    let p50_ns = percentile(&samples, 0.50);
+    let p95_ns = percentile(&samples, 0.95);
+    let p99_ns = percentile(&samples, 0.99);
+    let mean_ns = total.as_nanos() as f64 / iters as f64;
+    let ops_per_sec = if p50_ns > 0 {
+        1_000_000_000.0 / p50_ns as f64
+    } else {
+        0.0
+    };
+
+    Stats {
+        name,
+        iters,
+        mean_ns,
+        p50_ns,
+        p95_ns,
+        p99_ns,
+        ops_per_sec,
+    }
+}
+
+fn main() {
+    let iters: usize = env::var("BENCH_ITERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n >= 10)
+        .unwrap_or(1_000);
+
+    let contract_stop = address!("1000000000000000000000000000000000000001");
+    let contract_add = address!("1000000000000000000000000000000000000002");
+    let contract_sstore = address!("1000000000000000000000000000000000000003");
+
+    let mut db = InMemoryDB::default();
+    // STOP
+    db.insert_account_info(
+        contract_stop,
+        AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from_static(&[0x00]))),
+    );
+    // PUSH1 1, PUSH1 2, ADD, PUSH0, MSTORE, PUSH1 32, PUSH0, RETURN
+    db.insert_account_info(
+        contract_add,
+        AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from_static(&[
+            0x60, 0x01, 0x60, 0x02, 0x01, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3,
+        ]))),
+    );
+    // PUSH1 0x2a, PUSH1 0x01, SSTORE, PUSH1 0x01, SLOAD, PUSH0, MSTORE, PUSH1 32, PUSH0, RETURN
+    db.insert_account_info(
+        contract_sstore,
+        AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from_static(&[
+            0x60, 0x2a, 0x60, 0x01, 0x55, 0x60, 0x01, 0x54, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3,
+        ]))),
+    );
+
+    let tx_stop = TxEnv::builder()
+        .kind(TxKind::Call(contract_stop))
+        .gas_limit(100_000)
+        .gas_price(0)
+        .build()
+        .unwrap();
+    let tx_add = TxEnv::builder()
+        .kind(TxKind::Call(contract_add))
+        .gas_limit(100_000)
+        .gas_price(0)
+        .build()
+        .unwrap();
+    let tx_sstore = TxEnv::builder()
+        .kind(TxKind::Call(contract_sstore))
+        .gas_limit(100_000)
+        .gas_price(0)
+        .build()
+        .unwrap();
+
+    // Correctness assertions before timing.
+    {
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|b| b.basefee = 0)
+            .with_db(db.clone());
+        let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+
+        let r_stop = evm.transact(tx_stop.clone()).unwrap();
+        assert!(r_stop.result.is_success());
+
+        let r_add = evm.transact(tx_add.clone()).unwrap();
+        assert!(r_add.result.is_success());
+        assert_eq!(r_add.result.output().unwrap()[31], 3);
+
+        let r_sstore = evm.transact(tx_sstore.clone()).unwrap();
+        assert!(r_sstore.result.is_success());
+        assert_eq!(r_sstore.result.output().unwrap()[31], 0x2a);
+        assert_eq!(
+            r_sstore.state[&contract_sstore].storage[&U256::from(1)].present_value,
+            U256::from(0x2a)
+        );
+    }
+
+    let mut results = Vec::new();
+
+    // 1. EVM init + drop lifecycle
+    results.push(run_bench("evm_init_drop", iters, || {
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .with_db(&mut db);
+        let evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+        drop(black_box(evm));
+    }));
+
+    // 2. Reused handle evm_reset + STOP call
+    {
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|b| b.basefee = 0)
+            .with_db(db.clone());
+        let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+        results.push(run_bench("evm_reset_stop", iters, || {
+            evm.transact(black_box(tx_stop.clone())).unwrap().result
+        }));
+    }
+
+    // 3. Reused handle simple arithmetic ADD + MSTORE + RETURN
+    let guillotine_add_stats = {
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|b| b.basefee = 0)
+            .with_db(db.clone());
+        let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+        run_bench("arith_add_return", iters, || {
+            evm.transact(black_box(tx_add.clone())).unwrap().result
+        })
+    };
+    let guillotine_add_p50 = guillotine_add_stats.p50_ns;
+    results.push(guillotine_add_stats);
+
+    // 4. Reused handle SSTORE + SLOAD + storage diff extraction
+    {
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|b| b.basefee = 0)
+            .with_db(db.clone());
+        let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+        results.push(run_bench("sstore_sload_diff", iters, || {
+            evm.transact(black_box(tx_sstore.clone())).unwrap()
+        }));
+    }
+
+    // 5. Upstream REVM baseline on identical arithmetic ADD + MSTORE + RETURN
+    let revm_add_stats = {
+        let mut revm_evm = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|b| b.basefee = 0)
+            .with_db(db.clone())
+            .build_mainnet();
+        run_bench("revm_baseline_add", iters, || {
+            revm_evm.transact(black_box(tx_add.clone())).unwrap().result
+        })
+    };
+    let revm_add_p50 = revm_add_stats.p50_ns;
+    results.push(revm_add_stats);
+
+    println!(
+        "{:<22} {:>8} {:>10} {:>10} {:>10} {:>10} {:>12}",
+        "benchmark", "iters", "mean(ns)", "p50(ns)", "p95(ns)", "p99(ns)", "ops/sec"
+    );
+    println!("{}", "-".repeat(88));
+    for r in &results {
+        println!(
+            "{:<22} {:>8} {:>10.1} {:>10} {:>10} {:>10} {:>12.0}",
+            r.name, r.iters, r.mean_ns, r.p50_ns, r.p95_ns, r.p99_ns, r.ops_per_sec
+        );
+    }
+    if revm_add_p50 > 0 {
+        let ratio = guillotine_add_p50 as f64 / revm_add_p50 as f64;
+        println!("\nadapter_vs_revm_p50_ratio (arith_add_return / revm_baseline_add): {ratio:.2}x");
+    }
+}

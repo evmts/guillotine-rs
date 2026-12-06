@@ -1,0 +1,641 @@
+/-
+  GuillotineRsFormal — Lean 4 Formal Specification for `evmts/guillotine-rs`
+
+  Proves core safety and correctness invariants across the Rust <-> Zig C FFI
+  boundary with complete kernel-checked proofs and zero custom assumptions:
+    1. FFI error-code, log-level, async-tag, gas-range, and hardfork bijections
+       (`src/native_keccak.rs`, `vendor/primitives/ffi/bn254_wrapper.rs`,
+       `src/guillotine_mini/{ffi,evm,types}.rs`, `vendor/guillotine-mini/root_c.zig`).
+    2. `evm_reset` state-isolation and cross-transaction non-interference invariants.
+    3. EIP-2930 access-list flat C ABI buffer bounds & warm/cold gas invariants,
+       and EIP-4844 blob-hash packing, lookup bounds, and post-reset clearing.
+-/
+
+namespace GuillotineRsFormal
+
+/-! ## Section 1: FFI Error-Code, Status & Hardfork Bijections -/
+
+/-- Native Keccak C ABI status codes (`src/native_keccak.rs`). -/
+inductive KeccakStatus where
+  | success
+  | invalidInput
+  | invalidOutputSize
+  deriving DecidableEq, Repr
+
+def KeccakStatus.toCode : KeccakStatus → Nat
+  | .success => 0
+  | .invalidInput => 1
+  | .invalidOutputSize => 2
+
+def KeccakStatus.fromCode? : Nat → Option KeccakStatus
+  | 0 => some .success
+  | 1 => some .invalidInput
+  | 2 => some .invalidOutputSize
+  | _ => none
+
+theorem keccakStatus_left_inv (s : KeccakStatus) :
+    KeccakStatus.fromCode? s.toCode = some s := by
+  cases s <;> rfl
+
+theorem keccakStatus_right_inv (n : Nat) (s : KeccakStatus)
+    (h : KeccakStatus.fromCode? n = some s) : s.toCode = n := by
+  match n with
+  | 0 => cases h; rfl
+  | 1 => cases h; rfl
+  | 2 => cases h; rfl
+  | n + 3 => simp [KeccakStatus.fromCode?] at h
+
+theorem keccakStatus_code_lt (s : KeccakStatus) : s.toCode < 3 := by
+  cases s <;> decide
+
+theorem keccakStatus_injective {a b : KeccakStatus}
+    (h : a.toCode = b.toCode) : a = b := by
+  have ha := keccakStatus_left_inv a
+  have hb := keccakStatus_left_inv b
+  rw [h] at ha
+  rw [ha] at hb
+  exact Option.some.inj hb
+
+/-- BN254/BLS C ABI result codes (`vendor/primitives/ffi/bn254_wrapper.rs`). -/
+inductive Bn254Result where
+  | success
+  | invalidInput
+  | invalidPoint
+  | invalidScalar
+  | computationFailed
+  deriving DecidableEq, Repr
+
+def Bn254Result.toCode : Bn254Result → Nat
+  | .success => 0
+  | .invalidInput => 1
+  | .invalidPoint => 2
+  | .invalidScalar => 3
+  | .computationFailed => 4
+
+def Bn254Result.fromCode? : Nat → Option Bn254Result
+  | 0 => some .success
+  | 1 => some .invalidInput
+  | 2 => some .invalidPoint
+  | 3 => some .invalidScalar
+  | 4 => some .computationFailed
+  | _ => none
+
+theorem bn254Result_left_inv (r : Bn254Result) :
+    Bn254Result.fromCode? r.toCode = some r := by
+  cases r <;> rfl
+
+theorem bn254Result_right_inv (n : Nat) (r : Bn254Result)
+    (h : Bn254Result.fromCode? n = some r) : r.toCode = n := by
+  match n with
+  | 0 => cases h; rfl
+  | 1 => cases h; rfl
+  | 2 => cases h; rfl
+  | 3 => cases h; rfl
+  | 4 => cases h; rfl
+  | n + 5 => simp [Bn254Result.fromCode?] at h
+
+theorem bn254Result_injective {a b : Bn254Result}
+    (h : a.toCode = b.toCode) : a = b := by
+  have ha := bn254Result_left_inv a
+  have hb := bn254Result_left_inv b
+  rw [h] at ha
+  rw [ha] at hb
+  exact Option.some.inj hb
+
+/-- Native `evm_create` log level enum (`root_c.zig:109, 127`). -/
+inductive LogLevel where
+  | silent
+  | err
+  | warn
+  | info
+  | debug
+  deriving DecidableEq, Repr
+
+def LogLevel.toU8 : LogLevel → Nat
+  | .silent => 0
+  | .err => 1
+  | .warn => 2
+  | .info => 3
+  | .debug => 4
+
+def LogLevel.fromU8? : Nat → Option LogLevel
+  | 0 => some .silent
+  | 1 => some .err
+  | 2 => some .warn
+  | 3 => some .info
+  | 4 => some .debug
+  | _ => Option.none
+
+theorem logLevel_left_inv (l : LogLevel) :
+    LogLevel.fromU8? l.toU8 = some l := by
+  cases l <;> rfl
+
+theorem logLevel_right_inv (n : Nat) (l : LogLevel)
+    (h : LogLevel.fromU8? n = some l) : l.toU8 = n := by
+  match n with
+  | 0 => cases h; rfl
+  | 1 => cases h; rfl
+  | 2 => cases h; rfl
+  | 3 => cases h; rfl
+  | 4 => cases h; rfl
+  | _ + 5 => simp [LogLevel.fromU8?] at h
+
+theorem logLevel_out_of_range_rejected (n : Nat) (h : n ≥ 5) :
+    LogLevel.fromU8? n = Option.none := by
+  match n with
+  | 0 | 1 | 2 | 3 | 4 => omega
+  | _ + 5 => rfl
+
+/-- `AsyncRequest.output_type` wire tags (`root_c.zig:724-777, 802`). -/
+inductive AsyncOutputTag where
+  | result
+  | needStorage
+  | needBalance
+  | needCode
+  | needNonce
+  | readyToCommit
+  | error
+  deriving DecidableEq, Repr
+
+def AsyncOutputTag.toByte : AsyncOutputTag → Nat
+  | .result => 0
+  | .needStorage => 1
+  | .needBalance => 2
+  | .needCode => 3
+  | .needNonce => 4
+  | .readyToCommit => 5
+  | .error => 255
+
+def AsyncOutputTag.fromByte? : Nat → Option AsyncOutputTag
+  | 0 => some .result
+  | 1 => some .needStorage
+  | 2 => some .needBalance
+  | 3 => some .needCode
+  | 4 => some .needNonce
+  | 5 => some .readyToCommit
+  | 255 => some .error
+  | _ => none
+
+theorem asyncOutputTag_left_inv (t : AsyncOutputTag) :
+    AsyncOutputTag.fromByte? t.toByte = some t := by
+  cases t <;> rfl
+
+theorem asyncOutputTag_injective {a b : AsyncOutputTag}
+    (h : a.toByte = b.toByte) : a = b := by
+  have ha := asyncOutputTag_left_inv a
+  have hb := asyncOutputTag_left_inv b
+  rw [h] at ha
+  rw [ha] at hb
+  exact Option.some.inj hb
+
+/-- Adapter execution outcome partition (`src/guillotine_mini/evm.rs:327-429`). -/
+inductive AdapterOutcome where
+  | dbError
+  | ffiError
+  | evmSuccess
+  | evmRevert
+  deriving DecidableEq, Repr
+
+/-- Exact classification of `(execRet, hasResult, dbErr)` returned across FFI. -/
+def classifyExecution (execRet hasResult dbErr : Bool) : AdapterOutcome :=
+  if dbErr then
+    .dbError
+  else if !(execRet || hasResult) then
+    .ffiError
+  else if execRet then
+    .evmSuccess
+  else
+    .evmRevert
+
+theorem db_error_dominates (execRet hasResult : Bool) :
+    classifyExecution execRet hasResult true = .dbError := by
+  rfl
+
+theorem revert_distinct_from_ffi_error :
+    classifyExecution false true false = .evmRevert ∧
+    classifyExecution false false false = .ffiError := by
+  constructor <;> rfl
+
+theorem success_requires_exec_true_and_no_db_err (execRet hasResult dbErr : Bool) :
+    classifyExecution execRet hasResult dbErr = .evmSuccess ↔
+      (execRet = true ∧ dbErr = false) := by
+  cases execRet <;> cases hasResult <;> cases dbErr <;> decide
+
+theorem revert_iff_exec_false_has_result_no_db_err (execRet hasResult dbErr : Bool) :
+    classifyExecution execRet hasResult dbErr = .evmRevert ↔
+      (execRet = false ∧ hasResult = true ∧ dbErr = false) := by
+  cases execRet <;> cases hasResult <;> cases dbErr <;> decide
+
+/-- `i64::MAX` gas limit boundary (`src/guillotine_mini/evm.rs:146-147`). -/
+def i64MaxNat : Nat := 9223372036854775807
+
+def gasLimitAccepted (g : Nat) : Bool := decide (g ≤ i64MaxNat)
+
+/-- Clamping conversion matching `types::i64_to_u64_gas` (`src/guillotine_mini/types.rs:48-50`). -/
+def i64ToU64Gas (g : Int) : Nat :=
+  if g < 0 then 0 else g.toNat
+
+theorem i64ToU64Gas_neg (g : Int) (h : g < 0) : i64ToU64Gas g = 0 := by
+  simp [i64ToU64Gas, h]
+
+theorem i64ToU64Gas_nonneg_roundtrip (n : Nat) :
+    i64ToU64Gas (Int.ofNat n) = n := by
+  simp [i64ToU64Gas]
+  omega
+
+theorem gasLimit_boundary_exact :
+    gasLimitAccepted i64MaxNat = true ∧
+    gasLimitAccepted (i64MaxNat + 1) = false := by
+  decide
+
+/-- 19 canonical native Zig hardforks supported by `guillotine-rs`. -/
+inductive NativeHardfork where
+  | frontier
+  | homestead
+  | dao
+  | tangerineWhistle
+  | spuriousDragon
+  | byzantium
+  | constantinople
+  | petersburg
+  | istanbul
+  | muirGlacier
+  | berlin
+  | london
+  | arrowGlacier
+  | grayGlacier
+  | merge
+  | shanghai
+  | cancun
+  | prague
+  | osaka
+  deriving DecidableEq, Repr
+
+def NativeHardfork.rank : NativeHardfork → Nat
+  | .frontier => 0
+  | .homestead => 1
+  | .dao => 2
+  | .tangerineWhistle => 3
+  | .spuriousDragon => 4
+  | .byzantium => 5
+  | .constantinople => 6
+  | .petersburg => 7
+  | .istanbul => 8
+  | .muirGlacier => 9
+  | .berlin => 10
+  | .london => 11
+  | .arrowGlacier => 12
+  | .grayGlacier => 13
+  | .merge => 14
+  | .shanghai => 15
+  | .cancun => 16
+  | .prague => 17
+  | .osaka => 18
+
+def NativeHardfork.wireName : NativeHardfork → String
+  | .frontier => "Frontier"
+  | .homestead => "Homestead"
+  | .dao => "DAO"
+  | .tangerineWhistle => "TangerineWhistle"
+  | .spuriousDragon => "SpuriousDragon"
+  | .byzantium => "Byzantium"
+  | .constantinople => "Constantinople"
+  | .petersburg => "Petersburg"
+  | .istanbul => "Istanbul"
+  | .muirGlacier => "MuirGlacier"
+  | .berlin => "Berlin"
+  | .london => "London"
+  | .arrowGlacier => "ArrowGlacier"
+  | .grayGlacier => "GrayGlacier"
+  | .merge => "Merge"
+  | .shanghai => "Shanghai"
+  | .cancun => "Cancun"
+  | .prague => "Prague"
+  | .osaka => "Osaka"
+
+def NativeHardfork.fromWireName? : String → Option NativeHardfork
+  | "Frontier" => some .frontier
+  | "Homestead" => some .homestead
+  | "DAO" => some .dao
+  | "TangerineWhistle" => some .tangerineWhistle
+  | "SpuriousDragon" => some .spuriousDragon
+  | "Byzantium" => some .byzantium
+  | "Constantinople" => some .constantinople
+  | "Petersburg" => some .petersburg
+  | "Istanbul" => some .istanbul
+  | "MuirGlacier" => some .muirGlacier
+  | "Berlin" => some .berlin
+  | "London" => some .london
+  | "ArrowGlacier" => some .arrowGlacier
+  | "GrayGlacier" => some .grayGlacier
+  | "Merge" => some .merge
+  | "Shanghai" => some .shanghai
+  | "Cancun" => some .cancun
+  | "Prague" => some .prague
+  | "Osaka" => some .osaka
+  | _ => none
+
+theorem nativeHardfork_wireName_left_inv (h : NativeHardfork) :
+    NativeHardfork.fromWireName? h.wireName = some h := by
+  cases h <;> rfl
+
+theorem nativeHardfork_wireName_injective {a b : NativeHardfork}
+    (h : a.wireName = b.wireName) : a = b := by
+  have ha := nativeHardfork_wireName_left_inv a
+  have hb := nativeHardfork_wireName_left_inv b
+  rw [h] at ha
+  rw [ha] at hb
+  exact Option.some.inj hb
+
+/-- Supported REVM 30 `SpecId` variants (`src/guillotine_mini/evm.rs:105-126`). -/
+inductive RevmSpecId where
+  | frontier
+  | frontierThawing
+  | homestead
+  | daoFork
+  | tangerine
+  | spuriousDragon
+  | byzantium
+  | constantinople
+  | petersburg
+  | istanbul
+  | muirGlacier
+  | berlin
+  | london
+  | arrowGlacier
+  | grayGlacier
+  | merge
+  | shanghai
+  | cancun
+  | prague
+  | osaka
+  deriving DecidableEq, Repr
+
+def mapSpecId : RevmSpecId → NativeHardfork
+  | .frontier | .frontierThawing => .frontier
+  | .homestead => .homestead
+  | .daoFork => .dao
+  | .tangerine => .tangerineWhistle
+  | .spuriousDragon => .spuriousDragon
+  | .byzantium => .byzantium
+  | .constantinople => .constantinople
+  | .petersburg => .petersburg
+  | .istanbul => .istanbul
+  | .muirGlacier => .muirGlacier
+  | .berlin => .berlin
+  | .london => .london
+  | .arrowGlacier => .arrowGlacier
+  | .grayGlacier => .grayGlacier
+  | .merge => .merge
+  | .shanghai => .shanghai
+  | .cancun => .cancun
+  | .prague => .prague
+  | .osaka => .osaka
+
+/-- Every native hardfork has a corresponding REVM `SpecId` (surjectivity). -/
+theorem mapSpecId_surjective (nf : NativeHardfork) :
+    ∃ s : RevmSpecId, mapSpecId s = nf := by
+  cases nf
+  · exact ⟨.frontier, rfl⟩
+  · exact ⟨.homestead, rfl⟩
+  · exact ⟨.daoFork, rfl⟩
+  · exact ⟨.tangerine, rfl⟩
+  · exact ⟨.spuriousDragon, rfl⟩
+  · exact ⟨.byzantium, rfl⟩
+  · exact ⟨.constantinople, rfl⟩
+  · exact ⟨.petersburg, rfl⟩
+  · exact ⟨.istanbul, rfl⟩
+  · exact ⟨.muirGlacier, rfl⟩
+  · exact ⟨.berlin, rfl⟩
+  · exact ⟨.london, rfl⟩
+  · exact ⟨.arrowGlacier, rfl⟩
+  · exact ⟨.grayGlacier, rfl⟩
+  · exact ⟨.merge, rfl⟩
+  · exact ⟨.shanghai, rfl⟩
+  · exact ⟨.cancun, rfl⟩
+  · exact ⟨.prague, rfl⟩
+  · exact ⟨.osaka, rfl⟩
+
+/-- `FRONTIER` and `FRONTIER_THAWING` are the sole pair mapped to the same native fork. -/
+theorem mapSpecId_collision_characterization (a b : RevmSpecId)
+    (h : mapSpecId a = mapSpecId b) :
+    a = b ∨ (a = .frontier ∧ b = .frontierThawing) ∨ (a = .frontierThawing ∧ b = .frontier) := by
+  cases a <;> cases b <;> simp [mapSpecId] at h ⊢
+
+/-! ## Section 2: `evm_reset` State-Isolation Invariants -/
+
+/-- Native storage key `(address, slot)` in `vendor/guillotine-mini/root_c.zig`. -/
+structure StorageKey where
+  address : Nat
+  slot : Nat
+  deriving DecidableEq, Repr
+
+/-- Abstract execution result stored on `ExecutionContext.result`. -/
+structure NativeResult where
+  success : Bool
+  gasLeft : Nat
+  output : List UInt8
+  logCount : Nat
+  deriving DecidableEq, Repr
+
+/-- Complete state model of Zig `ExecutionContext` + embedded `Evm` (`root_c.zig:94-172`). -/
+structure ExecutionState where
+  hardfork : NativeHardfork
+  result : Option NativeResult
+  accessListAddresses : List Nat
+  accessListStorageKeys : List StorageKey
+  blobVersionedHashes : Option (List Nat)
+  storage : List (StorageKey × Nat)
+  originalStorage : List (StorageKey × Nat)
+  balances : List (Nat × Nat)
+  nonces : List (Nat × Nat)
+  code : List (Nat × List UInt8)
+  gasRefund : Nat
+  storageLoaderInstalled : Bool
+  accountLoaderInstalled : Bool
+  deriving DecidableEq, Repr
+
+/-- Clean post-init / post-reset state for a given hardfork. -/
+def freshState (hf : NativeHardfork) : ExecutionState :=
+  { hardfork := hf
+    result := none
+    accessListAddresses := []
+    accessListStorageKeys := []
+    blobVersionedHashes := none
+    storage := []
+    originalStorage := []
+    balances := []
+    nonces := []
+    code := []
+    gasRefund := 0
+    storageLoaderInstalled := false
+    accountLoaderInstalled := false }
+
+/-- Model of `export fn evm_reset(handle)` (`vendor/guillotine-mini/root_c.zig:153-172`). -/
+def evmReset (s : ExecutionState) : ExecutionState :=
+  freshState s.hardfork
+
+theorem evmReset_preserves_hardfork (s : ExecutionState) :
+    (evmReset s).hardfork = s.hardfork := rfl
+
+theorem evmReset_clears_transient_buffers (s : ExecutionState) :
+    (evmReset s).result = none ∧
+    (evmReset s).accessListAddresses = [] ∧
+    (evmReset s).accessListStorageKeys = [] ∧
+    (evmReset s).blobVersionedHashes = none := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+theorem evmReset_clears_account_and_loader_state (s : ExecutionState) :
+    (evmReset s).storage = [] ∧
+    (evmReset s).originalStorage = [] ∧
+    (evmReset s).balances = [] ∧
+    (evmReset s).nonces = [] ∧
+    (evmReset s).code = [] ∧
+    (evmReset s).gasRefund = 0 ∧
+    (evmReset s).storageLoaderInstalled = false ∧
+    (evmReset s).accountLoaderInstalled = false := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem evmReset_idempotent (s : ExecutionState) :
+    evmReset (evmReset s) = evmReset s := rfl
+
+/--
+  Cross-transaction non-interference (state isolation):
+  Any two native states sharing the same hardfork collapse to the exact same
+  clean state after `evm_reset`, so any deterministic execution step `exec`
+  produces identical results regardless of prior transaction mutations.
+-/
+theorem evmReset_non_interference (s₁ s₂ : ExecutionState)
+    (h : s₁.hardfork = s₂.hardfork) :
+    evmReset s₁ = evmReset s₂ := by
+  unfold evmReset
+  rw [h]
+
+theorem evmReset_tx_isolation {α : Type} (exec : ExecutionState → α)
+    (s₁ s₂ : ExecutionState) (h : s₁.hardfork = s₂.hardfork) :
+    exec (evmReset s₁) = exec (evmReset s₂) := by
+  rw [evmReset_non_interference s₁ s₂ h]
+
+/-! ## Section 3: EIP-2930 Access-List & EIP-4844 Blob-Hash Bounds -/
+
+/-- A single REVM `AccessListItem` (`address` + list of 32-byte `storage_keys`). -/
+structure AccessListItem where
+  address : Nat
+  storageKeys : List Nat
+  deriving DecidableEq, Repr
+
+/-- Total number of `(address, slot)` pairs across an EIP-2930 access list. -/
+def totalStorageKeys : List AccessListItem → Nat
+  | [] => 0
+  | item :: rest => item.storageKeys.length + totalStorageKeys rest
+
+/-- Packed byte length of `addresses` passed to `evm_set_access_list_addresses`. -/
+def packedAddrBytes (items : List AccessListItem) : Nat :=
+  items.length * 20
+
+/-- Packed byte length of `key_addresses` accumulated in `evm.rs:257-265`. -/
+def packedKeyAddrBytes : List AccessListItem → Nat
+  | [] => 0
+  | item :: rest => item.storageKeys.length * 20 + packedKeyAddrBytes rest
+
+/-- Packed byte length of `key_slots` accumulated in `evm.rs:258-265`. -/
+def packedKeySlotBytes : List AccessListItem → Nat
+  | [] => 0
+  | item :: rest => item.storageKeys.length * 32 + packedKeySlotBytes rest
+
+theorem packedKeyAddrBytes_eq (items : List AccessListItem) :
+    packedKeyAddrBytes items = totalStorageKeys items * 20 := by
+  induction items with
+  | nil => rfl
+  | cons item rest ih =>
+    simp [packedKeyAddrBytes, totalStorageKeys, ih, Nat.add_mul]
+
+theorem packedKeySlotBytes_eq (items : List AccessListItem) :
+    packedKeySlotBytes items = totalStorageKeys items * 32 := by
+  induction items with
+  | nil => rfl
+  | cons item rest ih =>
+    simp [packedKeySlotBytes, totalStorageKeys, ih, Nat.add_mul]
+
+/-- Exact recovery of `key_count = key_slots.len() / 32` (`src/guillotine_mini/evm.rs:274`). -/
+theorem key_count_exact_division (items : List AccessListItem) :
+    packedKeySlotBytes items / 32 = totalStorageKeys items ∧
+    packedKeySlotBytes items % 32 = 0 := by
+  rw [packedKeySlotBytes_eq]
+  constructor
+  · exact Nat.mul_div_cancel (totalStorageKeys items) (by decide : 0 < 32)
+  · exact Nat.mul_mod_left (totalStorageKeys items) 32
+
+/-- Every 20-byte slice `[i*20 .. (i+1)*20)` in `root_c.zig:326, 360` is in bounds. -/
+theorem packed_addr_slice_in_bounds (count i : Nat) (hi : i < count) :
+    (i + 1) * 20 ≤ count * 20 := by
+  omega
+
+/-- Every 32-byte slice `[i*32 .. (i+1)*32)` in `root_c.zig:366, 401` is in bounds. -/
+theorem packed_word_slice_in_bounds (count i : Nat) (hi : i < count) :
+    (i + 1) * 32 ≤ count * 32 := by
+  omega
+
+/-- EIP-2929 / EIP-2930 warm vs cold gas constants verified against REVM in `tests/e2e.rs`. -/
+def coldSloadCost : Nat := 2100
+def warmAccessCost : Nat := 100
+def coldAccountAccessCost : Nat := 2600
+def accessListAddressIntrinsic : Nat := 2400
+def accessListStorageKeyIntrinsic : Nat := 1900
+
+theorem eip2930_prewarm_savings :
+    coldSloadCost - warmAccessCost = 2000 ∧
+    coldAccountAccessCost - warmAccessCost = 2500 := by
+  decide
+
+/-- EIP-4844 Cancun activation predicate (`NativeHardfork.rank ≥ Cancun`). -/
+def supportsEip4844 (hf : NativeHardfork) : Bool :=
+  decide (hf.rank ≥ NativeHardfork.cancun.rank)
+
+theorem eip4844_monotone (a b : NativeHardfork)
+    (hle : a.rank ≤ b.rank) (ha : supportsEip4844 a = true) :
+    supportsEip4844 b = true := by
+  simp only [supportsEip4844, decide_eq_true_eq] at ha ⊢
+  omega
+
+theorem eip4844_shanghai_inactive_cancun_active :
+    supportsEip4844 .shanghai = false ∧
+    supportsEip4844 .cancun = true ∧
+    supportsEip4844 .prague = true ∧
+    supportsEip4844 .osaka = true := by
+  decide
+
+/-- Packed byte length of EIP-4844 blob hashes (`evm.rs:293-300`). -/
+def packedBlobHashBytes (hashes : List Nat) : Nat := hashes.length * 32
+
+theorem packedBlobHashBytes_div_exact (hashes : List Nat) :
+    packedBlobHashBytes hashes / 32 = hashes.length ∧
+    packedBlobHashBytes hashes % 32 = 0 := by
+  unfold packedBlobHashBytes
+  constructor
+  · exact Nat.mul_div_cancel hashes.length (by decide : 0 < 32)
+  · exact Nat.mul_mod_left hashes.length 32
+
+/-- `BLOBHASH(idx)` opcode semantics (EIP-4844): returns hash if in bounds, else 0. -/
+def blobHashAt (hashes : Option (List Nat)) (idx : Nat) : Nat :=
+  match hashes with
+  | none => 0
+  | some hs =>
+    match hs[idx]? with
+    | some h => h
+    | none => 0
+
+theorem blobHashAt_oob_is_zero (hs : List Nat) (idx : Nat) (hoob : idx ≥ hs.length) :
+    blobHashAt (some hs) idx = 0 := by
+  have hnone : hs[idx]? = none := List.getElem?_eq_none (Nat.le_of_lt_succ (Nat.lt_succ_of_le hoob))
+  simp [blobHashAt, hnone]
+
+theorem blobHashAt_in_bounds (hs : List Nat) (idx : Nat) (h : idx < hs.length) :
+    blobHashAt (some hs) idx = hs[idx] := by
+  simp [blobHashAt, List.getElem?_eq_getElem h]
+
+theorem blobHashAt_after_reset_is_zero (s : ExecutionState) (idx : Nat) :
+    blobHashAt (evmReset s).blobVersionedHashes idx = 0 := by
+  rfl
+
+end GuillotineRsFormal

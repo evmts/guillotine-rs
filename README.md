@@ -2,10 +2,13 @@
 
 [![CI](https://github.com/evmts/guillotine-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/evmts/guillotine-rs/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/guillotine-rs)](https://crates.io/crates/guillotine-rs)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
 Execute EVM calls with [guillotine-mini](https://github.com/evmts/guillotine-mini)
 (the compact reference companion to [Guillotine](https://github.com/evmts/guillotine))
 using REVM 30's context, database, transaction, and result types.
+
+[Architecture](docs/architecture.md) · [Formal Verification](formal/GuillotineRsFormal.lean) · [Publishing Guide](PUBLISHING.md) · [Native Provenance](vendor/README.md) · [Security](SECURITY.md) · [Agent Guide](AGENTS.md)
 
 ## Build
 
@@ -20,8 +23,8 @@ cargo build --locked
 ```
 
 The checkout and crate package carry the native source. Once Cargo has fetched
-the Rust dependencies, the native build works offline. The [publishing guide](PUBLISHING.md) describes verification for the 0.1.4 release
-candidate.
+the Rust dependencies, the native build works offline. The [publishing guide](PUBLISHING.md)
+describes verification for the 0.1.4 release candidate.
 
 ## Execute a contract call
 
@@ -65,19 +68,63 @@ access. Remaining parity items (top-level contract creation, full transaction
 accounting, and custom native configuration) are tracked in
 [#2](https://github.com/evmts/guillotine-rs/issues/2).
 
+See [docs/architecture.md](docs/architecture.md) for the full FFI/C ABI boundary,
+REVM compatibility layer, `evm_reset` state isolation model, and EIP-2930/EIP-4844
+wiring.
+
 ## Verify
 
+### Standard CI & Package Verification
+
 ```sh
+node .smithers/scripts/check-ffi-parity.mjs
 cargo fmt --all -- --check
 cargo check --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings
 PROPTEST_CASES=1024 cargo test --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
 scripts/test-package.sh
-cargo bench --locked --bench transaction
+cargo publish --locked --dry-run
 ```
 
 The package test extracts the actual `.crate` archive and runs Keccak, BLS and
-KZG calls from an independent Cargo consumer. The benchmark reports time per
-adapter construction and simple ADD call. [Native source provenance](vendor/README.md)
+KZG calls from an independent Cargo consumer. [Native source provenance](vendor/README.md)
 records the upstream revisions and local changes.
+
+### Formal Verification (Lean 4)
+
+[`formal/GuillotineRsFormal.lean`](formal/GuillotineRsFormal.lean) formally proves
+(with 0 `sorry` and 0 custom axioms under Lean `v4.32.0`, `-DwarningAsError=true`):
+
+- C ABI error-code, log-level, async-tag, execution-outcome, gas-range, and REVM `SpecId` <-> native hardfork bijections.
+- `evm_reset` state-isolation, idempotence, loader-clearance, and cross-transaction non-interference theorems.
+- EIP-2930 access-list flat buffer packing bounds (`count * 20`, `key_count * 32`) and EIP-4844 blob-hash lookup & post-reset zeroing invariants.
+
+```sh
+lake --dir formal build
+```
+
+### Adversarial Fuzzing & Property Testing
+
+- **Deterministic FFI Fuzzer ([`tests/fuzz_ffi.rs`](tests/fuzz_ffi.rs)):** Exercises 2,048+ randomized bytecodes, calldata buffers, EIP-2930 access lists, EIP-4844 blob hashes, gas boundaries, and raw C ABI null/OOB/invalid-input edge cases across 8 hardforks with `evm_reset` isolation canaries.
+- **Property Tests ([`tests/properties.rs`](tests/properties.rs)):** `proptest` invariants for FFI primitive round-trips and 256-bit EVM arithmetic.
+
+```sh
+cargo test --locked --test fuzz_ffi
+FUZZ_SEED=0x6775696c6c6f7469 FUZZ_CASES=4096 cargo test --locked --test fuzz_ffi
+PROPTEST_CASES=1024 cargo test --locked --test properties
+```
+
+### Benchmarks
+
+[`benches/evm_bench.rs`](benches/evm_bench.rs) measures EVM init/drop, `evm_reset`
+reuse, arithmetic execution, `SSTORE`/`SLOAD` + state diff extraction, and
+REVM-adapter overhead with warmup and sorted `p50`/`p95`/`p99`/`ops/sec` reporting.
+[`benches/transaction.rs`](benches/transaction.rs) measures end-to-end adapter
+construction + `ADD` latency.
+
+```sh
+cargo bench --locked --bench evm_bench
+BENCH_ITERS=200 cargo bench --locked --bench evm_bench   # fast smoke mode
+cargo bench --locked --bench transaction
+```
