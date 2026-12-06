@@ -11,7 +11,7 @@ Guidelines for maintainers and coding agents working on `guillotine-rs`, the REV
 
 - **Rust:** `1.91+` MSRV (CI pins `1.96.1`, with `rustfmt` and `clippy`).
 - **Zig:** exact `0.15.2` (required by `build.rs`; put on `PATH` or set `ZIG=/path/to/zig`).
-- **Lean 4:** `v4.32.0` (`formal/lean-toolchain`) for formal verification (`lake --dir formal build`).
+- **Lean 4:** `v4.35.0` (`formal/lean-toolchain`) for formal verification (`lake --dir formal build`).
 - **Node.js:** `20+` for `.smithers/scripts/check-ffi-parity.mjs`.
 
 ## Repository Layout

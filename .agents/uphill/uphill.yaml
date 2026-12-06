@@ -1,0 +1,8 @@
+ffi:
+  title: Rust and Zig boundary
+  description: Keep every Rust source reviewed and every SMT model synchronized.
+  run: bash .agents/uphill/measure.sh
+  audit:
+    description: Review changes to raw pointer and handle lifetimes.
+  pins:
+    description: Review gas, batch and topic models after production changes.

@@ -1,0 +1,6 @@
+(set-logic QF_LIA)
+(declare-const i Int)
+(assert (and (<= 0 i) (< i 4)))
+(check-sat)
+(assert (> (+ (* 32 i) 32) 128))
+(check-sat)

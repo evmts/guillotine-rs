@@ -9,7 +9,7 @@ use revm::{
     database::InMemoryDB,
     primitives::{address, hardfork::SpecId, Bytes, TxKind, U256},
     state::{AccountInfo, Bytecode},
-    Context, MainContext,
+    Context, ExecuteEvm, MainBuilder, MainContext,
 };
 
 fn run_binary_opcode(opcode: u8, top: [u8; 32], second: [u8; 32]) -> Vec<u8> {
@@ -29,22 +29,38 @@ fn run_binary_opcode(opcode: u8, top: [u8; 32], second: [u8; 32]) -> Vec<u8> {
     );
     let ctx = Context::mainnet()
         .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
-        .with_db(db);
+        .modify_block_chained(|b| b.basefee = 0)
+        .with_db(db.clone());
     let tx = TxEnv::builder()
         .kind(TxKind::Call(address))
         .gas_limit(100_000)
         .build()
         .unwrap();
+    let reference = Context::mainnet()
+        .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+        .modify_block_chained(|b| b.basefee = 0)
+        .with_db(db)
+        .build_mainnet()
+        .transact(tx.clone())
+        .unwrap()
+        .result;
     let result = GuillotineMiniEvm::try_new(ctx)
         .unwrap()
         .transact(tx)
         .unwrap()
         .result;
     assert!(result.is_success(), "{result:?}");
+    assert!(reference.is_success());
+    assert_eq!(result.output(), reference.output());
     result.output().unwrap().to_vec()
 }
 
 proptest! {
+    #[test]
+    fn binary_havoc(index in 0usize..8, a in any::<[u8; 32]>(), b in any::<[u8; 32]>()) {
+        run_binary_opcode([2, 4, 6, 16, 17, 22, 23, 27][index], a, b);
+    }
+
     #[test]
     fn address_round_trip(bytes in any::<[u8; 20]>()) {
         prop_assert_eq!(address_to_bytes(&address_from_bytes(&bytes)), bytes);

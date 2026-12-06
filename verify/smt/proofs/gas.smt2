@@ -1,0 +1,8 @@
+(set-logic QF_BV)
+(declare-const g (_ BitVec 64))
+(define-fun zero () (_ BitVec 64) (_ bv0 64))
+(define-fun mapped () (_ BitVec 64) (ite (bvslt g zero) zero g))
+(check-sat)
+(assert (or (bvugt mapped #x7fffffffffffffff)
+            (and (bvule g #x7fffffffffffffff) (distinct mapped g))))
+(check-sat)

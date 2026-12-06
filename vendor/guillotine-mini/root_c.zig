@@ -191,17 +191,7 @@ export fn evm_set_bytecode(handle: ?*EvmHandle, bytecode: [*]const u8, bytecode_
     if (handle) |h| {
         const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
 
-        // Allocate and copy bytecode
-        const bytecode_copy = allocator.alloc(u8, bytecode_len) catch return false;
-        @memcpy(bytecode_copy, bytecode[0..bytecode_len]);
-
-        // Free old bytecode if any
-        if (ctx.bytecode.len > 0) {
-            allocator.free(ctx.bytecode);
-        }
-
-        ctx.bytecode = bytecode_copy;
-        return true;
+        return @import("replace_bytes.zig").replace(allocator, &ctx.bytecode, bytecode[0..bytecode_len]);
     }
     return false;
 }

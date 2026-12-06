@@ -15,11 +15,7 @@ use revm::{
     state::{AccountInfo, Bytecode},
     Context, ExecuteEvm, MainBuilder, MainContext,
 };
-use std::{
-    env,
-    hint::black_box,
-    time::{Duration, Instant},
-};
+use std::{env, hint::black_box, time::Instant};
 
 struct Stats {
     name: &'static str,
@@ -46,20 +42,25 @@ where
     }
 
     let mut samples = Vec::with_capacity(iters);
-    let mut total = Duration::ZERO;
     for _ in 0..iters {
         let start = Instant::now();
         black_box(f());
         let elapsed = start.elapsed();
-        total += elapsed;
         samples.push(elapsed.as_nanos());
     }
 
+    summarize(name, samples)
+}
+
+fn summarize(name: &'static str, mut samples: Vec<u128>) -> Stats {
+    let iters = samples.len();
     samples.sort_unstable();
+    let iqr = percentile(&samples, 0.75) - percentile(&samples, 0.25);
+    println!("{name} IQR(ns)={iqr}");
     let p50_ns = percentile(&samples, 0.50);
     let p95_ns = percentile(&samples, 0.95);
     let p99_ns = percentile(&samples, 0.99);
-    let mean_ns = total.as_nanos() as f64 / iters as f64;
+    let mean_ns = samples.iter().sum::<u128>() as f64 / iters as f64;
     let ops_per_sec = if p50_ns > 0 {
         1_000_000_000.0 / p50_ns as f64
     } else {
@@ -139,11 +140,26 @@ fn main() {
         let r_stop = evm.transact(tx_stop.clone()).unwrap();
         assert!(r_stop.result.is_success());
 
+        let mut oracle = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|b| b.basefee = 0)
+            .with_db(db.clone())
+            .build_mainnet();
         let r_add = evm.transact(tx_add.clone()).unwrap();
         assert!(r_add.result.is_success());
         assert_eq!(r_add.result.output().unwrap()[31], 3);
 
         let r_sstore = evm.transact(tx_sstore.clone()).unwrap();
+        for (tx, actual) in [
+            (&tx_stop, &r_stop),
+            (&tx_add, &r_add),
+            (&tx_sstore, &r_sstore),
+        ] {
+            let expected = oracle.transact(tx.clone()).unwrap();
+            assert!(expected.result.is_success());
+            assert_eq!(actual.result.output(), expected.result.output());
+            assert_eq!(actual.result.logs(), expected.result.logs());
+        }
         assert!(r_sstore.result.is_success());
         assert_eq!(r_sstore.result.output().unwrap()[31], 0x2a);
         assert_eq!(
@@ -153,7 +169,6 @@ fn main() {
     }
 
     let mut results = Vec::new();
-
     // 1. EVM init + drop lifecycle
     results.push(run_bench("evm_init_drop", iters, || {
         let ctx = Context::mainnet()
@@ -182,9 +197,33 @@ fn main() {
             .modify_block_chained(|b| b.basefee = 0)
             .with_db(db.clone());
         let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
-        run_bench("arith_add_return", iters, || {
-            evm.transact(black_box(tx_add.clone())).unwrap().result
-        })
+        let mut samples = [Vec::with_capacity(iters), Vec::with_capacity(iters)];
+        let warmup = (iters / 5).clamp(10, 200);
+        for round in 0..iters + warmup {
+            for mode in [round % 2, 1 - round % 2] {
+                let start = Instant::now();
+                let result = if mode == 0 {
+                    evm.transact(black_box(tx_add.clone())).unwrap()
+                } else {
+                    let ctx = Context::mainnet()
+                        .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+                        .modify_block_chained(|b| b.basefee = 0)
+                        .with_db(db.clone());
+                    GuillotineMiniEvm::try_new(ctx)
+                        .unwrap()
+                        .transact(black_box(tx_add.clone()))
+                        .unwrap()
+                };
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(result.result.output().unwrap()[31], 3);
+                if round >= warmup {
+                    samples[mode].push(elapsed);
+                }
+            }
+        }
+        let [warm, cold] = samples;
+        results.push(summarize("cold_add", cold));
+        summarize("arith_add_return", warm)
     };
     let guillotine_add_p50 = guillotine_add_stats.p50_ns;
     results.push(guillotine_add_stats);

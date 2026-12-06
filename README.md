@@ -94,7 +94,7 @@ records the upstream revisions and local changes.
 ### Formal Verification (Lean 4)
 
 [`formal/GuillotineRsFormal.lean`](formal/GuillotineRsFormal.lean) formally proves
-(with 0 `sorry` and 0 custom axioms under Lean `v4.32.0`, `-DwarningAsError=true`):
+(with 0 `sorry` and 0 custom axioms under Lean `v4.35.0`, `-DwarningAsError=true`):
 
 - C ABI error-code, log-level, async-tag, execution-outcome, gas-range, and REVM `SpecId` <-> native hardfork bijections.
 - `evm_reset` state-isolation, idempotence, loader-clearance, and cross-transaction non-interference theorems.
@@ -128,3 +128,19 @@ cargo bench --locked --bench evm_bench
 BENCH_ITERS=200 cargo bench --locked --bench evm_bench   # fast smoke mode
 cargo bench --locked --bench transaction
 ```
+
+### Cloudflare verification
+
+| Gate | Verified coverage | Reproduction |
+|---|---|---|
+| Lean | 43 theorems across 2 modules, including topic and hash bounds | `lake --dir formal build` |
+| Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
+| [Memory review](MEMORY.md) | 18 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
+| Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
+| Differential tests | Random binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
+| Benchmarks | Alternating fresh and reused ADD handles, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
+
+The benchmark checks success, output bytes and logs against REVM before timing.
+Cold samples include cloning the database and constructing and dropping the adapter.
+The SMT models cover 64-bit batch offsets, signed gas conversion and topic layout.
+Source hashes require review on drift. They do not prove translation equivalence.

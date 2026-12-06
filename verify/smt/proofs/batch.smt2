@@ -1,0 +1,8 @@
+(set-logic QF_BV)
+(declare-const n (_ BitVec 64))
+(declare-const i (_ BitVec 64))
+(assert (and (bvult i n) (bvule n #x0fffffffffffffff)))
+(check-sat)
+(assert (bvugt (bvmul (bvadd ((_ zero_extend 4) i) (_ bv1 68)) (_ bv8 68))
+               (_ bv9223372036854775807 68)))
+(check-sat)

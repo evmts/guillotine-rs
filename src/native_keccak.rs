@@ -15,7 +15,7 @@ unsafe extern "C" fn keccak256(
     output: *mut u8,
     output_len: usize,
 ) -> c_uint {
-    if output.is_null() || (input.is_null() && input_len != 0) {
+    if input_len > isize::MAX as usize || output.is_null() || (input.is_null() && input_len != 0) {
         return INVALID_INPUT;
     }
     if output_len < HASH_LEN {
@@ -42,7 +42,11 @@ unsafe extern "C" fn keccak256_batch(
     if count == 0 {
         return SUCCESS;
     }
-    if inputs.is_null() || input_lens.is_null() || outputs.is_null() {
+    if count > isize::MAX as usize / size_of::<usize>()
+        || inputs.is_null()
+        || input_lens.is_null()
+        || outputs.is_null()
+    {
         return INVALID_INPUT;
     }
     // Each array has count elements and each output holds one 32-byte hash.
@@ -71,6 +75,25 @@ extern "C" fn keccak256_output_size() -> usize {
 mod tests {
     use super::*;
     use std::ptr;
+
+    #[test]
+    fn impossible_lengths_leave_output_untouched() {
+        let input = [1u8];
+        let mut out = [0xa5; 32];
+        for len in [isize::MAX as usize + 1, usize::MAX] {
+            unsafe {
+                assert_eq!(
+                    keccak256(input.as_ptr(), len, out.as_mut_ptr(), 32),
+                    INVALID_INPUT
+                );
+                assert_eq!(
+                    keccak256_batch(&input.as_ptr(), &1, &out.as_mut_ptr(), len),
+                    INVALID_INPUT
+                );
+            }
+            assert_eq!(out, [0xa5; 32]);
+        }
+    }
 
     #[test]
     fn output_size_is_32() {
