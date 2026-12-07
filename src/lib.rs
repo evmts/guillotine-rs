@@ -29,3 +29,11 @@ extern crate c_kzg as _;
 #[path = "../vendor/primitives/ffi/bn254_wrapper.rs"]
 mod bn254_wrapper;
 mod native_keccak;
+
+#[cfg(feature = "full-guillotine")]
+pub mod full_ffi;
+
+#[cfg(feature = "full-guillotine")]
+pub mod full_evm;
+#[cfg(feature = "full-guillotine")]
+pub use full_evm::GuillotineEvm;

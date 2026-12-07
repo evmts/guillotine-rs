@@ -144,3 +144,27 @@ The benchmark checks success, output bytes and logs against REVM before timing.
 Cold samples include cloning the database and constructing and dropping the adapter.
 The SMT models cover 64-bit batch offsets, signed gas conversion and topic layout.
 Source hashes require review on drift. They do not prove translation equivalence.
+
+## Optional full Guillotine backend
+
+Enable `full-guillotine` to link C ABI v4 `libguillotine_ffi`, while keeping
+mini available. Default builds need no external Guillotine source or library.
+Both builds still require Zig 0.15.2 for mini. The build honors `ZIG`, then
+checks PATH, then mise’s standard side-by-side 0.15.2 installation.
+
+```sh
+export ZIG="$HOME/.local/share/mise/installs/zig/0.15.2/zig"
+export GUILLOTINE_LIB_DIR=/path/to/guillotine/zig-out/lib
+cargo test --locked --features full-guillotine
+cargo run --locked --features full-guillotine --example full_database
+cargo bench --locked --features full-guillotine --bench full_vs_revm
+```
+
+`full_ffi::Evm` owns native handles/results and supports execution tiers,
+JIT statistics, external hosts, CREATE/CREATE2, transaction extensions and
+Block-STM. `GuillotineEvm<DB>` bridges REVM 30 databases and transactions to
+Osaka host execution with explicit commit and transaction observer hooks.
+Its outcome preserves native fields; the ABI cannot faithfully construct every
+REVM `ExecutionResult` field. Host handles do not support custom JIT options or
+Block-STM. See [Foundry and Reth integration boundaries](docs/foundry-and-reth.md)
+for a runnable example and the upstream work required for executor integration.

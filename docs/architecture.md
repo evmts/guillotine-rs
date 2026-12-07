@@ -104,3 +104,18 @@ Inside `evm_execute`, `root_c.zig` regroups each address with its matching stora
 ## 5. Build & Packaging Pipeline
 
 `build.rs` verifies `ZIG` resolves to exact Zig `0.15.2`, maps the Rust `TARGET` triple (`{aarch64,x86_64}-{apple-darwin,unknown-linux-gnu}`) to the Zig target, and invokes `zig build -Doptimize=ReleaseSafe` writing `libguillotine_mini.a` (with `bundle_compiler_rt = true`) into `OUT_DIR/zig-out/lib`. When `DOCS_RS` is set, `build.rs` exits early so `docs.rs` builds rustdoc offline without Zig. `scripts/test-package.sh` verifies the exact `.crate` archive in an isolated consumer project exercising Keccak, BLS12-381, and KZG.
+
+## Optional full engine
+
+The `full-guillotine` feature adds `full_ffi` (C ABI v4 ownership and native
+in-memory execution) and `full_evm` (Osaka host callbacks over REVM databases).
+Mini remains compiled and unchanged. Native results own their allocations and
+can outlive a handle. Host handles are transaction-local; they are destroyed
+before their borrowed database context leaves scope. Callback panics and errors
+are retained and returned to Rust. Both the database and its error type must
+be `Send` because native execution can use worker threads.
+
+Full outcomes deliberately remain native: v4 has no exact refund or halt-reason
+fields. Native JIT/Block-STM handles are separate from host-backed execution.
+See [integration boundaries](foundry-and-reth.md) before using this adapter in
+an executor or consensus application.

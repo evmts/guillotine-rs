@@ -12,7 +12,11 @@ documentation = "https://docs.rs/guillotine-rs"
 readme = "README.md"
 keywords = ["evm", "ethereum", "revm", "blockchain", "virtual-machine"]
 categories = ["cryptography::cryptocurrencies", "development-tools"]
-include = ["/src", "/tests", "/benches", "/vendor", "/build.rs", "/build.zig", "/README.md", "/PUBLISHING.md", "/LICENSE-*"]
+include = ["/docs", "/examples", "/src", "/tests", "/benches", "/vendor", "/build.rs", "/build.zig", "/README.md", "/PUBLISHING.md", "/LICENSE-*"]
+
+[features]
+default = []
+full-guillotine = []
 
 [dependencies]
 ark-bls12-381 = "0.5"
@@ -25,6 +29,7 @@ keccak-asm = "0.1"
 revm = "30.2"
 
 [dev-dependencies]
+criterion = { version = "0.5", default-features = false }
 hex = "0.4.3"
 proptest = "1.9"
 
@@ -35,3 +40,12 @@ harness = false
 [[bench]]
 name = "evm_bench"
 harness = false
+
+[[bench]]
+name = "full_vs_revm"
+harness = false
+required-features = ["full-guillotine"]
+
+[[example]]
+name = "full_database"
+required-features = ["full-guillotine"]

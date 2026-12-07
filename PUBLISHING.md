@@ -13,3 +13,9 @@ dependencies, and links them into downstream binaries. The build needs Zig
    [crates.io](https://crates.io/crates/guillotine-rs).
 4. After the release is approved, publish the verified version with
    `cargo publish --locked`.
+
+The optional `full-guillotine` feature links a separately supplied shared
+library; the crate does not distribute that library. Default package validation
+continues to use bundled mini. Validate full builds separately with
+`GUILLOTINE_LIB_DIR` and `cargo test --locked --features full-guillotine`.
+The packaged examples and docs describe the external-library requirement.

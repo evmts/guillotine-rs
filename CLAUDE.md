@@ -12,3 +12,10 @@ The package regression checks must exercise the archive in a separate consumer.
   corresponding Rust and C crypto code directly.
 - [Native source provenance](vendor/README.md) records the upstream revisions.
 - [Publishing](PUBLISHING.md) documents crate archive verification.
+
+The optional full engine lives in `src/full_ffi.rs`, `src/full_evm.rs`, and
+`src/full/raw.rs`. Validate layouts with
+`python3 .smithers/scripts/check-full-abi-layout.py`. Full runtime tests require
+`--features full-guillotine` and `GUILLOTINE_LIB_DIR`. Integration limits are
+specified in `docs/foundry-and-reth.md`; do not claim a real Foundry/Reth
+executor implementation or complete REVM ExecutionResult parity.

@@ -41,3 +41,11 @@ We aim to acknowledge reports within 48 hours and provide a remediation plan or 
 2. **Formal Verification:** `formal/GuillotineRsFormal.lean` (Lean 4, 0 `sorry`, 0 custom axioms) proves FFI error-code bijections, `evm_reset` state-isolation non-interference, and EIP-2930/EIP-4844 buffer packing bounds.
 3. **Adversarial Fuzzing & Property Testing:** `tests/fuzz_ffi.rs` (2,048+ deterministic adversarial bytecode/calldata/access-list/blob-hash/raw-FFI cases) and `tests/properties.rs` (`proptest`, 1,024 cases in CI).
 4. **ReleaseSafe Native Compilation:** `build.rs` compiles vendored Zig code with `-Doptimize=ReleaseSafe`, retaining bounds checks and integer overflow safety in native execution.
+
+The optional full backend loads a caller-supplied native shared library. Use a
+trusted build matching the pinned header in `vendor/full-guillotine`.
+Safe handles are neither Send nor Sync; the unsafe host constructor requires
+callback/context validity through handle destruction and forbids unwinding or
+reentry. The REVM adapter enforces context lifetime and catches database panics.
+Its native outcome/state bridge is experimental and is not a claim of complete
+consensus or Foundry inspector compatibility.

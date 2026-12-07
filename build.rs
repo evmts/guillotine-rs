@@ -14,7 +14,11 @@ fn main() {
         return;
     }
 
-    let zig = env::var_os("ZIG").unwrap_or_else(|| "zig".into());
+    if env::var_os("CARGO_FEATURE_FULL_GUILLOTINE").is_some() {
+        link_full();
+    }
+
+    let zig = mini_zig();
     let version = Command::new(&zig)
         .arg("version")
         .output()
@@ -55,4 +59,75 @@ fn main() {
     );
     println!("cargo:rustc-link-search=native={}", lib.display());
     println!("cargo:rustc-link-lib=static=guillotine_mini");
+}
+
+fn link_full() {
+    for name in ["GUILLOTINE_LIB_DIR", "GUILLOTINE_SRC_DIR", "GUILLOTINE_ZIG"] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let lib = if let Some(lib) = env::var_os("GUILLOTINE_LIB_DIR") {
+        PathBuf::from(lib)
+    } else if let Some(src) = env::var_os("GUILLOTINE_SRC_DIR") {
+        let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("full");
+        let status = Command::new(env::var_os("GUILLOTINE_ZIG").unwrap_or_else(|| "zig".into()))
+            .current_dir(&src)
+            .args([
+                "build",
+                "shared",
+                "-Doptimize=ReleaseFast",
+                "-Dstrip=true",
+                "--prefix",
+            ])
+            .arg(&out)
+            .status()
+            .expect("failed to build full Guillotine");
+        assert!(status.success(), "full Guillotine build failed: {status}");
+        for input in [
+            "src",
+            "build.zig",
+            "build.zig.zon",
+            "sdks/c/include/guillotine.h",
+            "lib/voltaire/src",
+            "lib/ark/src",
+            "lib/foundry-compilers/src",
+        ] {
+            println!(
+                "cargo:rerun-if-changed={}",
+                PathBuf::from(&src).join(input).display()
+            );
+        }
+        out.join("lib")
+    } else {
+        panic!("full-guillotine requires GUILLOTINE_LIB_DIR or GUILLOTINE_SRC_DIR");
+    };
+    let lib = lib.canonicalize().expect("invalid GUILLOTINE_LIB_DIR");
+    println!("cargo:rustc-link-search=native={}", lib.display());
+    println!("cargo:rustc-link-lib=dylib=guillotine_ffi");
+    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib.display());
+}
+
+/// Full Guillotine uses a different Zig version. Honor an explicit mini
+/// compiler, then PATH, then mise's standard side-by-side installation.
+fn mini_zig() -> std::ffi::OsString {
+    if let Some(zig) = env::var_os("ZIG") {
+        return zig;
+    }
+    let supported = Command::new("zig")
+        .arg("version")
+        .output()
+        .is_ok_and(|v| v.status.success() && String::from_utf8_lossy(&v.stdout).trim() == "0.15.2");
+    if supported {
+        return "zig".into();
+    }
+    println!("cargo:rerun-if-env-changed=MISE_DATA_DIR");
+    let data = env::var_os("MISE_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/mise")));
+    if let Some(data) = data {
+        let compiler = data.join("installs/zig/0.15.2/zig");
+        if compiler.is_file() {
+            return compiler.into_os_string();
+        }
+    }
+    "zig".into()
 }

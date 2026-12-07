@@ -31,3 +31,7 @@ license files in each directory.
 The local `guillotine-mini/replace_bytes.zig` helper owns bytecode replacement
 for `evm_set_bytecode`. Run `zig test vendor/guillotine-mini/replace_bytes.zig`
 to inject allocation failures and check recovery with the leak detector.
+
+`full-guillotine/guillotine.h` is the optional external engine's C ABI v4 header
+from Guillotine `53dcb8f5`. It is a layout reference, not bundled full-engine
+source. The default build still uses only the mini/primitives sources above.
