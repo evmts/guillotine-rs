@@ -233,7 +233,7 @@ test "Keccak256 hardware acceleration correctness" {
 
 test "Keccak256 edge cases" {
     // Test data exactly at rate boundary (136 bytes)
-    const rate_data = "a" ** 136;
+    const rate_data = &@as([136]u8, @splat('a'));
     var output1: [32]u8 = undefined;
     var output2: [32]u8 = undefined;
 
@@ -242,13 +242,13 @@ test "Keccak256 edge cases" {
     try std.testing.expectEqualSlices(u8, &output2, &output1);
 
     // Test data one byte over rate boundary
-    const over_rate = "a" ** 137;
+    const over_rate = &@as([137]u8, @splat('a'));
     Keccak256_Accel.hash(over_rate, &output1);
     std.crypto.hash.sha3.Keccak256.hash(over_rate, &output2, .{});
     try std.testing.expectEqualSlices(u8, &output2, &output1);
 
     // Test data one byte under rate boundary
-    const under_rate = "a" ** 135;
+    const under_rate = &@as([135]u8, @splat('a'));
     Keccak256_Accel.hash(under_rate, &output1);
     std.crypto.hash.sha3.Keccak256.hash(under_rate, &output2, .{});
     try std.testing.expectEqualSlices(u8, &output2, &output1);

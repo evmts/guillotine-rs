@@ -7,7 +7,7 @@ executor. This crate's local factory has a different contract.
 
 ## Build and run
 
-Install Zig 0.15.2 for mini and Zig 0.17.1 for full Guillotine.
+Install Zig 0.17.1 for both Guillotine backends.
 From a Guillotine checkout with Zig 0.17.1 on PATH:
 
 ```sh
@@ -17,7 +17,7 @@ zig build shared -Doptimize=ReleaseFast -Dstrip=true --prefix /tmp/guillotine-ff
 From this crate:
 
 ```sh
-export ZIG="$HOME/.local/share/mise/installs/zig/0.15.2/zig"
+export ZIG="$HOME/.local/share/mise/installs/zig/0.17.1/zig"
 export GUILLOTINE_LIB_DIR=/tmp/guillotine-ffi/lib
 cargo run --locked --features full-guillotine --example full_database
 cargo test --locked --features full-guillotine --test full_backend

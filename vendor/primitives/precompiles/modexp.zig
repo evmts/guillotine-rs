@@ -109,7 +109,7 @@ test "modexp - simple case" {
     const allocator = testing.allocator;
 
     // 2^3 mod 5 = 3
-    var input: [99]u8 = [_]u8{0} ** 99;
+    var input: [99]u8 = @as([99]u8, @splat(0));
 
     // base_len = 1
     input[31] = 1;

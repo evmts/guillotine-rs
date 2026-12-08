@@ -319,7 +319,7 @@ pub fn calculateCreateAddress(allocator: std.mem.Allocator, creator: Address, no
     const nonce_slice = if (nonce == 0) &[_]u8{} else nonce_bytes[nonce_start..];
 
     // Create a list for RLP encoding [creator_address, nonce]
-    var list = std.ArrayList([]const u8){};
+    var list: std.ArrayList([]const u8) = .empty;
     defer list.deinit(allocator);
 
     try list.append(allocator, &creator.bytes);
@@ -535,8 +535,8 @@ test "contract address generation - CREATE multiple nonces" {
 
 test "contract address generation - CREATE2" {
     const deployer = try fromHex("0x0000000000000000000000000000000000000000");
-    const salt = [_]u8{0} ** 32;
-    const init_code_hash = [_]u8{0} ** 32;
+    const salt = @as([32]u8, @splat(0));
+    const init_code_hash = @as([32]u8, @splat(0));
 
     const addr = getCreate2Address(deployer, salt, init_code_hash);
     const expected = try fromHex("0x4d1a2e2bb4f88f0250f26ffff098b0b30b26bf38");
@@ -545,8 +545,8 @@ test "contract address generation - CREATE2" {
 
 test "contract address generation - CREATE2 deterministic" {
     const deployer = try fromHex("0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
-    const salt: [32]u8 = .{ 0x12, 0x34, 0x56, 0x78 } ++ .{0} ** 28;
-    const init_code_hash: [32]u8 = .{ 0xab, 0xcd, 0xef } ++ .{0} ** 29;
+    const salt: [32]u8 = .{ 0x12, 0x34, 0x56, 0x78 } ++ @as([28]u8, @splat(0));
+    const init_code_hash: [32]u8 = .{ 0xab, 0xcd, 0xef } ++ @as([29]u8, @splat(0));
 
     const addr = getCreate2Address(deployer, salt, init_code_hash);
 

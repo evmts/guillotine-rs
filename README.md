@@ -12,7 +12,7 @@ using REVM 30's context, database, transaction, and result types.
 
 ## Build
 
-Install Rust 1.91 or newer, [Zig 0.15.2](https://ziglang.org/download/), and a
+Install Rust 1.91 or newer, [Zig 0.17.1](https://ziglang.org/download/), and a
 working native C linker and SDK. Place Zig on `PATH` or set `ZIG` to its absolute
 path. CI exercises GNU/Linux x86_64 and AArch64 on pushes and pull requests.
 Start the CI workflow manually with the `macos` option to run the same suite
@@ -149,11 +149,11 @@ Source hashes require review on drift. They do not prove translation equivalence
 
 Enable `full-guillotine` to link C ABI v4 `libguillotine_ffi`, while keeping
 mini available. Default builds need no external Guillotine source or library.
-Both builds still require Zig 0.15.2 for mini. The build honors `ZIG`, then
-checks PATH, then mise’s standard side-by-side 0.15.2 installation.
+Both backends use Zig 0.17.1. The build honors `ZIG`, then
+checks PATH, then mise’s standard side-by-side 0.17.1 installation.
 
 ```sh
-export ZIG="$HOME/.local/share/mise/installs/zig/0.15.2/zig"
+export ZIG="$HOME/.local/share/mise/installs/zig/0.17.1/zig"
 export GUILLOTINE_LIB_DIR=/path/to/guillotine/zig-out/lib
 cargo test --locked --features full-guillotine
 cargo run --locked --features full-guillotine --example full_database

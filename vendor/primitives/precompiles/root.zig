@@ -146,7 +146,7 @@ test "precompile - out of gas" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** 32;
+    const input = @as([32]u8, @splat(0));
     const result = sha256.execute(allocator, &input, 10);
     try testing.expectError(error.OutOfGas, result);
 }

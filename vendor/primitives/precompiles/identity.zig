@@ -42,7 +42,7 @@ test "identity - gas calculation" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** 64; // 2 words
+    const input = @as([64]u8, @splat(0)); // 2 words
     const result = try execute(allocator, &input, 1000000);
     defer result.deinit(allocator);
 

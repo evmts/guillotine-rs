@@ -18,7 +18,7 @@ pub fn execute(
     }
 
     // Input: 96 bytes (point 64 bytes + scalar 32 bytes)
-    var input_buf: [96]u8 = [_]u8{0} ** 96;
+    var input_buf: [96]u8 = @as([96]u8, @splat(0));
     @memcpy(input_buf[0..@min(input.len, 96)], input[0..@min(input.len, 96)]);
 
     const output = try allocator.alloc(u8, 64);
@@ -39,7 +39,7 @@ test "bn254Mul - multiply by zero" {
     const allocator = testing.allocator;
 
     // Multiply any point by zero = point at infinity
-    const input = [_]u8{0} ** 96;
+    const input = @as([96]u8, @splat(0));
     const result = try execute(allocator, &input, 1000000);
     defer result.deinit(allocator);
 

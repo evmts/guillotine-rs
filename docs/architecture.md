@@ -22,7 +22,7 @@
                                     | checked by .smithers/scripts/check-ffi-parity.mjs
                                     v
 +-----------------------------------------------------------------------+
-| libguillotine_mini.a  (vendor/guillotine-mini/root_c.zig, Zig 0.15.2) |
+| libguillotine_mini.a  (vendor/guillotine-mini/root_c.zig, Zig 0.17.1) |
 |  - ExecutionContext owning *Evm + flat FFI staging buffers            |
 |  - Evm(.{}) interpreter, journal, EIP-2929/2930/4844 state            |
 |  - Vendored Voltaire primitives & precompiles                         |
@@ -103,7 +103,7 @@ Inside `evm_execute`, `root_c.zig` regroups each address with its matching stora
 
 ## 5. Build & Packaging Pipeline
 
-`build.rs` verifies `ZIG` resolves to exact Zig `0.15.2`, maps the Rust `TARGET` triple (`{aarch64,x86_64}-{apple-darwin,unknown-linux-gnu}`) to the Zig target, and invokes `zig build -Doptimize=ReleaseSafe` writing `libguillotine_mini.a` (with `bundle_compiler_rt = true`) into `OUT_DIR/zig-out/lib`. When `DOCS_RS` is set, `build.rs` exits early so `docs.rs` builds rustdoc offline without Zig. `scripts/test-package.sh` verifies the exact `.crate` archive in an isolated consumer project exercising Keccak, BLS12-381, and KZG.
+`build.rs` verifies `ZIG` resolves to exact Zig `0.17.1`, maps the Rust `TARGET` triple (`{aarch64,x86_64}-{apple-darwin,unknown-linux-gnu}`) to the Zig target, and invokes `zig build -Doptimize=ReleaseSafe` writing `libguillotine_mini.a` (with `bundle_compiler_rt = true`) into `OUT_DIR/zig-out/lib`. When `DOCS_RS` is set, `build.rs` exits early so `docs.rs` builds rustdoc offline without Zig. `scripts/test-package.sh` verifies the exact `.crate` archive in an isolated consumer project exercising Keccak, BLS12-381, and KZG.
 
 ## Optional full engine
 

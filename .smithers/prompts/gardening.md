@@ -9,7 +9,7 @@ You are the autonomous maintainer gardening `evmts/guillotine-rs` (the REVM 30 R
 2. **Handle unblocked open issues and PRs**
    - Track Issue `#2` (REVM transaction and state parity: `TxKind::Create`, tx validation / fee & nonce accounting / account lifecycle, custom precompiles), Issue `#3` (crates.io `0.1.4` release readiness + yanked transitive dep `pin-project-lite` hygiene), and Issue `#4` (check whether upstream `actions/runner#4833` has recovered so automatic `macos-26` CI can be re-enabled in `.github/workflows/ci.yml`).
 3. **Strictly verify docs, README, examples, links, and vendor provenance**
-   - Keep `README.md`, `PUBLISHING.md`, `CLAUDE.md`, and `vendor/README.md` strictly accurate for supported hardforks (`FRONTIER`..`OSAKA`), EIP-2930 access lists, EIP-4844 blob hashes, Zig 0.15.2 + Rust MSRV `1.91`, and exact vendored upstream commit SHAs (`evmts/guillotine-mini`, `evmts/voltaire`, `c-kzg = 2.1.8`).
+   - Keep `README.md`, `PUBLISHING.md`, `CLAUDE.md`, and `vendor/README.md` strictly accurate for supported hardforks (`FRONTIER`..`OSAKA`), EIP-2930 access lists, EIP-4844 blob hashes, Zig 0.17.1 + Rust MSRV `1.91`, and exact vendored upstream commit SHAs (`evmts/guillotine-mini`, `evmts/voltaire`, `c-kzg = 2.1.8`).
 4. **Add useful tests and property / differential verification**
    - Expand unit tests (`src/native_keccak.rs`, `src/guillotine_mini/{error,database_bridge}.rs`), REVM-differential e2e tests (`tests/e2e.rs`), property tests (`PROPTEST_CASES=1024` in `tests/properties.rs`), and `.crate` consumer archive verification (`scripts/test-package.sh`).
 5. **Repo-specific gardening tasks for `evmts/guillotine-rs`**

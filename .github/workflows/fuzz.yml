@@ -13,6 +13,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
-          version: 0.15.2
+          version: 0.17.1
       - run: zig test vendor/guillotine-mini/replace_bytes.zig
       - run: FUZZ_CASES=8192 PROPTEST_CASES=1024 cargo test --locked --test properties --test fuzz_ffi

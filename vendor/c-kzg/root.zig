@@ -2,9 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const Random = std.Random;
 
-const c = @cImport({
-    @cInclude("ckzg.h");
-});
+const c = @import("ckzg_c");
 
 pub const BYTES_PER_BLOB = c.BYTES_PER_BLOB;
 pub const BYTES_PER_CELL = c.BYTES_PER_CELL;

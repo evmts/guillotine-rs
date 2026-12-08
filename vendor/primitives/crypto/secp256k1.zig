@@ -480,7 +480,7 @@ test "recover address from signature" {
     };
 
     // The recovered address should be valid
-    const zero_address = [_]u8{0} ** 20;
+    const zero_address = @as([20]u8, @splat(0));
     try std.testing.expect(!std.mem.eql(u8, &recovered_address, &zero_address));
 }
 
@@ -510,7 +510,7 @@ test "EIP-2 signature validation" {
 
 test "signature recovery edge cases" {
     // Test with zero hash
-    const zero_hash = [_]u8{0} ** 32;
+    const zero_hash = @as([32]u8, @splat(0));
     const r: u256 = 0x1234567890123456789012345678901234567890123456789012345678901234;
     const s: u256 = 0x3456789012345678901234567890123456789012345678901234567890123456;
 
@@ -650,7 +650,7 @@ test "Bitcoin Core test vectors - valid signatures" {
         };
 
         // Verify we got a valid address (non-zero)
-        const zero_address = [_]u8{0} ** 20;
+        const zero_address = @as([20]u8, @splat(0));
         try std.testing.expect(!std.mem.eql(u8, &result, &zero_address));
 
         // Verify the signature was properly validated
@@ -704,7 +704,7 @@ test "Ethereum test vectors - signature recovery" {
         };
 
         // For now, just verify we got a non-zero address
-        const zero_address = [_]u8{0} ** 20;
+        const zero_address = @as([20]u8, @splat(0));
         try std.testing.expect(!std.mem.eql(u8, &recovered, &zero_address));
     }
 }
@@ -757,7 +757,7 @@ test "Edge cases - invalid signatures" {
 
     // Test 7: Invalid hash length
     {
-        const short_hash = [_]u8{0x01} ** 31;
+        const short_hash = @as([31]u8, @splat(0x01));
         const result = unauditedRecoverAddress(&short_hash, 0, 0x123456, 0x789abc);
         try std.testing.expectError(error.InvalidHashLength, result);
     }
@@ -825,7 +825,7 @@ test "Bitcoin signature test vectors - comprehensive" {
         },
         // Edge case: r = 1, s = 1 (mathematically valid but unusual)
         .{
-            .hash = [_]u8{0} ** 32,
+            .hash = @as([32]u8, @splat(0)),
             .r = 1,
             .s = 1,
             .recoveryId = 0,
@@ -833,7 +833,7 @@ test "Bitcoin signature test vectors - comprehensive" {
         },
         // Edge case: Maximum valid r and s values
         .{
-            .hash = [_]u8{0xFF} ** 32,
+            .hash = @as([32]u8, @splat(0xFF)),
             .r = SECP256K1_N - 1,
             .s = (SECP256K1_N >> 1) - 1,
             .recoveryId = 1,
@@ -853,7 +853,7 @@ test "Bitcoin signature test vectors - comprehensive" {
                 continue;
             };
             // Verify we got a valid address
-            const zero_address = [_]u8{0} ** 20;
+            const zero_address = @as([20]u8, @splat(0));
             try std.testing.expect(!std.mem.eql(u8, &addr, &zero_address));
         }
     }
@@ -1299,7 +1299,7 @@ test "Signature verification - valid test vectors with known keys" {
 
         // If recovery succeeds, the address should be non-zero
         const recovered = try unauditedRecoverAddress(&hash, recoveryId, r, s);
-        const zero_address = [_]u8{0} ** 20;
+        const zero_address = @as([20]u8, @splat(0));
         try std.testing.expect(!std.mem.eql(u8, &recovered, &zero_address));
     }
 }
@@ -1468,14 +1468,14 @@ test "Invalid hash lengths for signature recovery" {
 
     // Test 1: Hash too short (31 bytes)
     {
-        const short_hash = [_]u8{0xaa} ** 31;
+        const short_hash = @as([31]u8, @splat(0xaa));
         const result = unauditedRecoverAddress(&short_hash, 0, r, s);
         try std.testing.expectError(error.InvalidHashLength, result);
     }
 
     // Test 2: Hash too long (33 bytes)
     {
-        const long_hash = [_]u8{0xaa} ** 33;
+        const long_hash = @as([33]u8, @splat(0xaa));
         const result = unauditedRecoverAddress(&long_hash, 0, r, s);
         try std.testing.expectError(error.InvalidHashLength, result);
     }
@@ -1489,7 +1489,7 @@ test "Invalid hash lengths for signature recovery" {
 
     // Test 4: Exactly 32 bytes should work (or fail for other reasons)
     {
-        const valid_hash = [_]u8{0xaa} ** 32;
+        const valid_hash = @as([32]u8, @splat(0xaa));
         const result = unauditedRecoverAddress(&valid_hash, 0, r, s);
         _ = result catch |err| {
             try std.testing.expect(err == error.InvalidSignature);

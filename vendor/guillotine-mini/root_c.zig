@@ -81,7 +81,7 @@ const Address = primitives.Address.Address;
 const ZERO_ADDRESS = primitives.ZERO_ADDRESS;
 
 // Global allocator for C interface
-var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+var gpa = std.heap.DebugAllocator(.{}){};
 var allocator = gpa.allocator();
 
 // Opaque handle for EVM instance
@@ -124,7 +124,7 @@ export fn evm_create(hardfork_name: [*]const u8, hardfork_len: usize, log_level:
     };
 
     const log = @import("logger.zig");
-    const log_level_enum = std.meta.intToEnum(log.LogLevel, log_level) catch {
+    const log_level_enum = std.enums.fromInt(log.LogLevel, log_level) orelse {
         allocator.destroy(evm_ptr);
         allocator.destroy(ctx);
         return null;
@@ -969,12 +969,12 @@ export fn evm_get_log_count(handle: ?*EvmHandle) usize {
 export fn evm_get_log(
     handle: ?*EvmHandle,
     index: usize,
-    address_out: [*]u8,           // 20 bytes
-    topics_count_out: *usize,     // Number of topics
-    topics_out: [*]u8,            // Up to 4 topics * 32 bytes
-    data_len_out: *usize,         // Data length
-    data_out: [*]u8,              // Data buffer
-    data_max_len: usize,          // Max data buffer size
+    address_out: [*]u8, // 20 bytes
+    topics_count_out: *usize, // Number of topics
+    topics_out: [*]u8, // Up to 4 topics * 32 bytes
+    data_len_out: *usize, // Data length
+    data_out: [*]u8, // Data buffer
+    data_max_len: usize, // Max data buffer size
 ) bool {
     if (handle) |h| {
         const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
@@ -1030,9 +1030,9 @@ export fn evm_get_storage_change_count(handle: ?*EvmHandle) usize {
 export fn evm_get_storage_change(
     handle: ?*EvmHandle,
     index: usize,
-    address_out: [*]u8,     // 20 bytes
-    slot_out: [*]u8,        // 32 bytes (big-endian u256)
-    value_out: [*]u8,       // 32 bytes (big-endian u256)
+    address_out: [*]u8, // 20 bytes
+    slot_out: [*]u8, // 32 bytes (big-endian u256)
+    value_out: [*]u8, // 32 bytes (big-endian u256)
 ) bool {
     if (handle) |h| {
         const ctx: *ExecutionContext = @ptrCast(@alignCast(h));

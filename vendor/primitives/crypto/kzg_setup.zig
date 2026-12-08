@@ -7,14 +7,28 @@ const kzg_trusted_setup = crypto.kzg_trusted_setup;
 /// Embedded trusted setup data
 const trusted_setup_data = kzg_trusted_setup.data;
 
+// The Rust adapter owns the threads, so use the platform mutex without
+// requiring Zig's process I/O runtime at the FFI boundary.
+const Mutex = struct {
+    handle: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER,
+
+    fn lock(self: *Mutex) void {
+        if (std.c.pthread_mutex_lock(&self.handle) != .SUCCESS) unreachable;
+    }
+
+    fn unlock(self: *Mutex) void {
+        if (std.c.pthread_mutex_unlock(&self.handle) != .SUCCESS) unreachable;
+    }
+};
+
 /// Global initialization state
 var initialized: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
-var init_mutex = std.Thread.Mutex{};
+var init_mutex = Mutex{};
 
 /// Global mutex for KZG proof verification
 /// The C-KZG library is not thread-safe for concurrent verification operations,
 /// so we serialize all verify calls to ensure correctness
-var verify_mutex = std.Thread.Mutex{};
+var verify_mutex = Mutex{};
 
 /// Initialize the KZG trusted setup from embedded data
 /// This should be called once during application startup

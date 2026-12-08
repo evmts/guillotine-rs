@@ -18,7 +18,7 @@ pub fn execute(
     }
 
     // Input: 128 bytes (two points, 64 bytes each)
-    var input_buf: [128]u8 = [_]u8{0} ** 128;
+    var input_buf: [128]u8 = @as([128]u8, @splat(0));
     @memcpy(input_buf[0..@min(input.len, 128)], input[0..@min(input.len, 128)]);
 
     const output = try allocator.alloc(u8, 64);
@@ -39,7 +39,7 @@ test "bn254Add - point at infinity" {
     const allocator = testing.allocator;
 
     // Adding point at infinity to itself
-    const input = [_]u8{0} ** 128;
+    const input = @as([128]u8, @splat(0));
     const result = try execute(allocator, &input, 1000000);
     defer result.deinit(allocator);
 

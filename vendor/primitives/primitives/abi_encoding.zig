@@ -976,7 +976,7 @@ test "basic ABI decoding" {
     const allocator = std.testing.allocator;
 
     // Test decoding uint256
-    const uint256_data = [_]u8{0} ** 28 ++ [_]u8{ 0x00, 0x00, 0x00, 0x2A }; // 42 in big-endian
+    const uint256_data = @as([28]u8, @splat(0)) ++ [_]u8{ 0x00, 0x00, 0x00, 0x2A }; // 42 in big-endian
     const types = [_]AbiType{.uint256};
 
     const decoded = try decodeAbiParameters(allocator, &uint256_data, &types);
@@ -1007,7 +1007,7 @@ test "function data encoding" {
 
     const selector = computeSelector("transfer(address,uint256)");
     const params = [_]AbiValue{
-        addressValue([_]u8{0x12} ** 20),
+        addressValue(@as([20]u8, @splat(0x12))),
         uint256_value(1000),
     };
 
@@ -1152,7 +1152,7 @@ test "encode uint256" {
 
     try std.testing.expectEqual(@as(usize, 32), encoded.len);
 
-    const expected = [_]u8{0} ** 28 ++ [_]u8{ 0x00, 0x00, 0x10, 0xf2, 0xc };
+    const expected = @as([28]u8, @splat(0)) ++ [_]u8{ 0x00, 0x00, 0x10, 0xf2, 0xc };
     try std.testing.expectEqualSlices(u8, &expected, encoded);
 }
 
@@ -1167,7 +1167,7 @@ test "encode uint8" {
 
     try std.testing.expectEqual(@as(usize, 32), encoded.len);
 
-    const expected = [_]u8{0} ** 31 ++ [_]u8{0x20};
+    const expected = @as([31]u8, @splat(0)) ++ [_]u8{0x20};
     try std.testing.expectEqualSlices(u8, &expected, encoded);
 }
 
@@ -1193,7 +1193,7 @@ test "encode int32 positive" {
     const encoded = try encodeAbiParameters(std.testing.allocator, &values);
     defer std.testing.allocator.free(encoded);
 
-    const expected = [_]u8{0} ** 28 ++ [_]u8{ 0x7f, 0xff, 0xff, 0xff };
+    const expected = @as([28]u8, @splat(0)) ++ [_]u8{ 0x7f, 0xff, 0xff, 0xff };
     try std.testing.expectEqualSlices(u8, &expected, encoded);
 }
 
@@ -1206,7 +1206,7 @@ test "encode int32 negative two's complement" {
     defer std.testing.allocator.free(encoded);
 
     // Two's complement representation
-    const expected = [_]u8{0xff} ** 28 ++ [_]u8{ 0x80, 0x00, 0x00, 0x00 };
+    const expected = @as([28]u8, @splat(0xff)) ++ [_]u8{ 0x80, 0x00, 0x00, 0x00 };
     try std.testing.expectEqualSlices(u8, &expected, encoded);
 }
 
@@ -1226,7 +1226,7 @@ test "encode address" {
     defer std.testing.allocator.free(encoded);
 
     // Address should be right-padded with zeros
-    const expected = [_]u8{0} ** 12 ++ addr;
+    const expected = @as([12]u8, @splat(0)) ++ addr;
     try std.testing.expectEqualSlices(u8, &expected, encoded);
 }
 
@@ -1241,7 +1241,7 @@ test "encode bool" {
         const encoded = try encodeAbiParameters(std.testing.allocator, &values);
         defer std.testing.allocator.free(encoded);
 
-        const expected = [_]u8{0} ** 31 ++ [_]u8{0x01};
+        const expected = @as([31]u8, @splat(0)) ++ [_]u8{0x01};
         try std.testing.expectEqualSlices(u8, &expected, encoded);
     }
 
@@ -1254,14 +1254,14 @@ test "encode bool" {
         const encoded = try encodeAbiParameters(std.testing.allocator, &values);
         defer std.testing.allocator.free(encoded);
 
-        const expected = [_]u8{0} ** 32;
+        const expected = @as([32]u8, @splat(0));
         try std.testing.expectEqualSlices(u8, &expected, encoded);
     }
 }
 
 // Test ABI decoding
 test "decode uint256" {
-    const data = [_]u8{0} ** 28 ++ [_]u8{ 0x00, 0x00, 0x10, 0xf2, 0xc };
+    const data = @as([28]u8, @splat(0)) ++ [_]u8{ 0x00, 0x00, 0x10, 0xf2, 0xc };
     const types = [_]AbiType{.uint256};
 
     const decoded = try decodeAbiParameters(std.testing.allocator, &data, &types);
@@ -1288,7 +1288,7 @@ test "decode uint256" {
 
 test "decode int32 negative" {
     // Two's complement representation of -2147483648
-    const data = [_]u8{0xff} ** 28 ++ [_]u8{ 0x80, 0x00, 0x00, 0x00 };
+    const data = @as([28]u8, @splat(0xff)) ++ [_]u8{ 0x80, 0x00, 0x00, 0x00 };
     const types = [_]AbiType{.int32};
 
     const decoded = try decodeAbiParameters(std.testing.allocator, &data, &types);
@@ -1305,7 +1305,7 @@ test "decode address" {
         0x19, 0x3d, 0x99, 0x55,
     };
 
-    const data = [_]u8{0} ** 12 ++ expectedAddr;
+    const data = @as([12]u8, @splat(0)) ++ expectedAddr;
     const types = [_]AbiType{.address};
 
     const decoded = try decodeAbiParameters(std.testing.allocator, &data, &types);
@@ -1318,7 +1318,7 @@ test "decode address" {
 test "decode bool" {
     // Test true
     {
-        const data = [_]u8{0} ** 31 ++ [_]u8{0x01};
+        const data = @as([31]u8, @splat(0)) ++ [_]u8{0x01};
         const types = [_]AbiType{.bool};
 
         const decoded = try decodeAbiParameters(std.testing.allocator, &data, &types);
@@ -1330,7 +1330,7 @@ test "decode bool" {
 
     // Test false
     {
-        const data = [_]u8{0} ** 32;
+        const data = @as([32]u8, @splat(0));
         const types = [_]AbiType{.bool};
 
         const decoded = try decodeAbiParameters(std.testing.allocator, &data, &types);
@@ -1355,7 +1355,7 @@ test "compute selector" {
 test "encode function data" {
     const selector = computeSelector("transfer(address,uint256)");
 
-    const recipient: address.Address = [_]u8{0x12} ** 20;
+    const recipient: address.Address = @as([20]u8, @splat(0x12));
     const params = [_]AbiValue{
         addressValue(recipient),
         uint256_value(1000),
@@ -1445,7 +1445,7 @@ test "decode with insufficient data" {
 
 // Test complex types
 test "encode and decode multiple types" {
-    const addr: address.Address = [_]u8{0xaa} ** 20;
+    const addr: address.Address = @as([20]u8, @splat(0xaa));
     const originalValues = [_]AbiValue{
         uint256_value(42),
         boolValue(true),

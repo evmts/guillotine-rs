@@ -266,7 +266,7 @@ pub fn encodeEip1559ForSigning(allocator: Allocator, tx: Eip1559Transaction) ![]
 
     // Prepend transaction type
     var result = std.array_list.AlignedManaged(u8, null).init(allocator);
-    try result.append(@intFromEnum(TransactionType.eip1559));
+    try result.append(@backingInt(TransactionType.eip1559));
     try result.appendSlice(rlp_wrapped.items);
 
     return result.toOwnedSlice();
@@ -392,8 +392,8 @@ test "encode legacy transaction" {
         .value = 1_000_000_000_000_000, // 0.001 ETH
         .data = &[_]u8{},
         .v = 37, // mainnet with EIP-155
-        .r = [_]u8{0} ** 32,
-        .s = [_]u8{0} ** 32,
+        .r = @as([32]u8, @splat(0)),
+        .s = @as([32]u8, @splat(0)),
     };
 
     // Encode transaction for signing
@@ -425,8 +425,8 @@ test "legacy transaction signature" {
         .value = 1_000_000_000_000_000,
         .data = &[_]u8{},
         .v = 0,
-        .r = [_]u8{0} ** 32,
-        .s = [_]u8{0} ** 32,
+        .r = @as([32]u8, @splat(0)),
+        .s = @as([32]u8, @splat(0)),
     };
 
     // Sign transaction
@@ -434,8 +434,8 @@ test "legacy transaction signature" {
 
     // Verify signature components
     try testing.expect(signed_tx.v == 37 or signed_tx.v == 38); // EIP-155 for mainnet
-    try testing.expect(!std.mem.eql(u8, &signed_tx.r, &([_]u8{0} ** 32)));
-    try testing.expect(!std.mem.eql(u8, &signed_tx.s, &([_]u8{0} ** 32)));
+    try testing.expect(!std.mem.eql(u8, &signed_tx.r, &(@as([32]u8, @splat(0)))));
+    try testing.expect(!std.mem.eql(u8, &signed_tx.s, &(@as([32]u8, @splat(0)))));
 }
 
 test "encode eip1559 transaction" {
@@ -452,8 +452,8 @@ test "encode eip1559 transaction" {
         .data = &[_]u8{},
         .access_list = &[_]AccessListItem{},
         .v = 0,
-        .r = [_]u8{0} ** 32,
-        .s = [_]u8{0} ** 32,
+        .r = @as([32]u8, @splat(0)),
+        .s = @as([32]u8, @splat(0)),
     };
 
     const encoded = try encodeEip1559ForSigning(allocator, tx);
@@ -489,8 +489,8 @@ test "eip1559 with access list" {
         .data = &[_]u8{},
         .access_list = &access_list,
         .v = 0,
-        .r = [_]u8{0} ** 32,
-        .s = [_]u8{0} ** 32,
+        .r = @as([32]u8, @splat(0)),
+        .s = @as([32]u8, @splat(0)),
     };
 
     const encoded = try encodeEip1559ForSigning(allocator, tx);
@@ -510,8 +510,8 @@ test "compute transaction hash" {
         .value = 1_000_000_000_000_000,
         .data = &[_]u8{},
         .v = 37,
-        .r = [_]u8{0x12} ** 32,
-        .s = [_]u8{0x34} ** 32,
+        .r = @as([32]u8, @splat(0x12)),
+        .s = @as([32]u8, @splat(0x34)),
     };
 
     const h = try computeLegacyTransactionHash(allocator, tx);
@@ -537,8 +537,8 @@ test "contract creation transaction" {
         .value = 0,
         .data = &init_code,
         .v = 37,
-        .r = [_]u8{0} ** 32,
-        .s = [_]u8{0} ** 32,
+        .r = @as([32]u8, @splat(0)),
+        .s = @as([32]u8, @splat(0)),
     };
 
     const encoded = try encodeLegacyForSigning(allocator, tx, 1);
@@ -550,19 +550,19 @@ test "contract creation transaction" {
 
 test "detect transaction type" {
     // Legacy transaction (no prefix)
-    const legacy_data = [_]u8{0xf8} ++ [_]u8{0} ** 10;
+    const legacy_data = [_]u8{0xf8} ++ @as([10]u8, @splat(0));
     try testing.expectEqual(TransactionType.legacy, detectTransactionType(&legacy_data));
 
     // EIP-2930 (0x01 prefix)
-    const eip2930_data = [_]u8{0x01} ++ [_]u8{0} ** 10;
+    const eip2930_data = [_]u8{0x01} ++ @as([10]u8, @splat(0));
     try testing.expectEqual(TransactionType.eip2930, detectTransactionType(&eip2930_data));
 
     // EIP-1559 (0x02 prefix)
-    const eip1559_data = [_]u8{0x02} ++ [_]u8{0} ** 10;
+    const eip1559_data = [_]u8{0x02} ++ @as([10]u8, @splat(0));
     try testing.expectEqual(TransactionType.eip1559, detectTransactionType(&eip1559_data));
 
     // EIP-4844 (0x03 prefix)
-    const eip4844_data = [_]u8{0x03} ++ [_]u8{0} ** 10;
+    const eip4844_data = [_]u8{0x03} ++ @as([10]u8, @splat(0));
     try testing.expectEqual(TransactionType.eip4844, detectTransactionType(&eip4844_data));
 }
 

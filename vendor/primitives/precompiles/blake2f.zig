@@ -40,7 +40,7 @@ test "blake2f - invalid input length" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** 100; // Wrong length
+    const input = @as([100]u8, @splat(0)); // Wrong length
     const result = execute(allocator, &input, 1000000);
     try testing.expectError(error.InvalidInput, result);
 }

@@ -25,7 +25,7 @@
   exact Cargo dependency. The package compiles the C implementation through
   Cargo's c-kzg and blst dependencies.
 
-The sources are compiled for the Cargo target through `build.zig`. See the
+The vendored sources retain the Rust adapter’s C ABI and compile for the Cargo target with Zig 0.17.1 through `build.zig`. See the
 license files in each directory.
 
 The local `guillotine-mini/replace_bytes.zig` helper owns bytecode replacement

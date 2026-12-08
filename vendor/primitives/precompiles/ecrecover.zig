@@ -18,7 +18,7 @@ pub fn execute(
     }
 
     // Input: 128 bytes (hash32, v32, r32, s32)
-    var input_buf: [128]u8 = [_]u8{0} ** 128;
+    var input_buf: [128]u8 = @as([128]u8, @splat(0));
     @memcpy(input_buf[0..@min(input.len, 128)], input[0..@min(input.len, 128)]);
 
     const hash = input_buf[0..32];
@@ -59,10 +59,10 @@ test "ecRecover - valid signature" {
     const allocator = testing.allocator;
 
     // Example from Ethereum yellow paper
-    const hash = [_]u8{0x47} ** 32;
-    const v = [_]u8{0} ** 31 ++ [_]u8{28};
-    const r = [_]u8{0x69} ** 32;
-    const s = [_]u8{0x7a} ** 32;
+    const hash = @as([32]u8, @splat(0x47));
+    const v = @as([31]u8, @splat(0)) ++ [_]u8{28};
+    const r = @as([32]u8, @splat(0x69));
+    const s = @as([32]u8, @splat(0x7a));
 
     var input: [128]u8 = undefined;
     @memcpy(input[0..32], &hash);

@@ -359,7 +359,7 @@ test "SIWE message signature verification" {
     const allocator = testing.allocator;
 
     const private_key = crypto.PrivateKey{
-        .bytes = [_]u8{0x42} ** 32,
+        .bytes = @as([32]u8, @splat(0x42)),
     };
 
     const signer_address = try crypto.get_address(allocator, private_key);

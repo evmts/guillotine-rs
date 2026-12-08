@@ -3,7 +3,7 @@
 The crate archive includes the pinned Zig sources, C headers, native build
 scripts, and licenses. Cargo resolves the Rust crypto crates, builds the native
 dependencies, and links them into downstream binaries. The build needs Zig
-0.15.2 and the native target's C toolchain.
+0.17.1 and the native target's C toolchain.
 
 1. Run the [CI checks](README.md#verify) on the proposed release.
 2. Run `scripts/test-package.sh`. It runs `cargo package --locked --allow-dirty`,

@@ -1,7 +1,7 @@
 //! Execute EVM calls with guillotine-mini using REVM context and database types.
 //!
 //! The native dependency builds from the source bundled in the crate. Install
-//! Zig 0.15.2 and set `ZIG` if it is outside `PATH`.
+//! Zig 0.17.1 and set `ZIG` if it is outside `PATH`.
 //!
 //! ```
 //! use guillotine_rs::GuillotineMiniEvm;

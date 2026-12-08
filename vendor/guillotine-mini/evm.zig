@@ -207,13 +207,14 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.storage.clearTransient();
             self.gas_refund = 0;
             self.access_list_manager = AccessListManager.init(arena_allocator);
-            self.frames = std.ArrayList(FrameType){};
-            try self.frames.ensureTotalCapacity(arena_allocator, @as(usize, config.max_call_depth) + 1);
-            self.logs = std.ArrayList(call_result.Log){};
+            self.frames = .empty;
+            // The configured call-depth bound is known before execution.
+            try self.frames.ensureTotalCapacityPrecise(arena_allocator, @as(usize, config.max_call_depth) + 1);
+            self.logs = .empty;
             self.created_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
             self.selfdestructed_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
             self.touched_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
-            self.balance_snapshot_stack = std.ArrayList(*std.AutoHashMap(primitives.Address, u256)){};
+            self.balance_snapshot_stack = .empty;
 
             // Set blob versioned hashes for EIP-4844
             // CRITICAL: Must copy blob hashes into arena to ensure correct lifetime
@@ -345,8 +346,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             // RLP encoding of [sender (20 bytes), nonce]
             // For simplicity, use a fixed buffer (max size for nonce encoding is small)
             var buffer: [64]u8 = undefined;
-            var fbs = std.io.fixedBufferStream(&buffer);
-            const writer = fbs.writer();
+            var writer = std.Io.Writer.fixed(&buffer);
 
             // Calculate nonce encoding length
             const nonce_len: usize = blk: {
@@ -383,7 +383,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 try writer.writeAll(nonce_bytes[start..]);
             }
 
-            const rlp_data = fbs.getWritten();
+            const rlp_data = writer.buffered();
 
             // Compute keccak256 hash
             var hash: [32]u8 = undefined;
@@ -1217,7 +1217,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 // Restore storage on failure
                 // IMPORTANT: Identify slots to delete BEFORE restoring original_storage
                 // First, identify slots that were added during the call (exist in original_storage but not in snapshot)
-                var added_slots = std.ArrayList(StorageKey){};
+                var added_slots: std.ArrayList(StorageKey) = .empty;
                 added_slots.ensureTotalCapacity(self.arena.allocator(), 10) catch {
                     return makeFailure(self.arena.allocator(), 0);
                 };
@@ -1325,7 +1325,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             if (frame.reverted) {
                 // IMPORTANT: Identify slots to delete BEFORE restoring original_storage
                 // First, identify slots that were added during the call (exist in original_storage but not in snapshot)
-                var added_slots = std.ArrayList(StorageKey){};
+                var added_slots: std.ArrayList(StorageKey) = .empty;
                 added_slots.ensureTotalCapacity(self.arena.allocator(), 10) catch {
                     return makeFailure(self.arena.allocator(), 0);
                 };
@@ -1479,7 +1479,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             // Calculate new contract address
             const new_address = if (salt) |s| blk: {
                 // CREATE2: keccak256(0xff ++ caller ++ salt ++ keccak256(init_code))[12:]
-                var hash_input = std.ArrayList(u8){};
+                var hash_input: std.ArrayList(u8) = .empty;
                 defer hash_input.deinit(self.arena.allocator());
 
                 try hash_input.append(self.arena.allocator(), 0xff);
@@ -1521,7 +1521,7 @@ pub fn Evm(comptime config: EvmConfig) type {
 
                 // Manually construct RLP encoding of [address_bytes, nonce]
                 // Address is 20 bytes, nonce is variable length
-                var rlp_data = std.ArrayList(u8){};
+                var rlp_data: std.ArrayList(u8) = .empty;
                 defer rlp_data.deinit(self.arena.allocator());
 
                 // Encode address (20 bytes, 0x80 + 20 = 0x94)
@@ -1561,7 +1561,7 @@ pub fn Evm(comptime config: EvmConfig) type {
 
                 // Wrap in list prefix
                 const total_len = rlp_data.items.len;
-                var final_rlp = std.ArrayList(u8){};
+                var final_rlp: std.ArrayList(u8) = .empty;
                 defer final_rlp.deinit(self.arena.allocator());
                 try final_rlp.append(self.arena.allocator(), @as(u8, @intCast(0xc0 + total_len))); // List with length
                 try final_rlp.appendSlice(self.arena.allocator(), rlp_data.items);
@@ -1611,7 +1611,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                     const has_nonce = h.getNonce(new_address) > 0;
                     break :blk has_code or has_nonce;
                 } else {
-                    const has_code = (self.code.get(new_address) orelse &[_]u8{}).len > 0;
+                    const has_code = if (self.code.get(new_address)) |code| code.len > 0 else false;
                     const has_nonce = (self.nonces.get(new_address) orelse 0) > 0;
                     break :blk has_code or has_nonce;
                 }

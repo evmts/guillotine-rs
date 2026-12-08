@@ -9,7 +9,7 @@ const Address = primitives.Address.Address;
 const ZERO_ADDRESS = primitives.ZERO_ADDRESS;
 
 // Global allocator for C interface
-var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+var gpa = std.heap.DebugAllocator(.{}){};
 var allocator = gpa.allocator();
 
 // Opaque handle for EVM instance
@@ -38,7 +38,7 @@ export fn evm_create(log_level: u8) ?*EvmHandle {
     };
 
     const log = @import("logger.zig");
-    const log_level_enum: log.LogLevel = @enumFromInt(log_level);
+    const log_level_enum: log.LogLevel = @fromBackingInt(@intCast(log_level));
 
     evm_ptr.* = Evm.init(allocator, null, null, null, log_level_enum) catch {
         allocator.destroy(evm_ptr);

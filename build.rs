@@ -2,6 +2,8 @@
 
 use std::{env, path::PathBuf, process::Command};
 
+const ZIG_VERSION: &str = "0.17.1";
+
 fn main() {
     for path in ["build.zig", "vendor"] {
         println!("cargo:rerun-if-changed={path}");
@@ -14,19 +16,20 @@ fn main() {
         return;
     }
 
-    if env::var_os("CARGO_FEATURE_FULL_GUILLOTINE").is_some() {
-        link_full();
-    }
-
     let zig = mini_zig();
+    if env::var_os("CARGO_FEATURE_FULL_GUILLOTINE").is_some() {
+        link_full(&zig);
+    }
     let version = Command::new(&zig)
         .arg("version")
         .output()
-        .expect("Zig 0.15.2 is required. Install it or set ZIG to the compiler path");
+        .unwrap_or_else(|error| {
+            panic!("Zig {ZIG_VERSION} is required. Install it or set ZIG: {error}");
+        });
     let installed = String::from_utf8_lossy(&version.stdout);
     assert!(
-        version.status.success() && installed.trim() == "0.15.2",
-        "expected Zig 0.15.2, found {:?}. Set ZIG to the supported compiler",
+        version.status.success() && installed.trim() == ZIG_VERSION,
+        "expected Zig {ZIG_VERSION}, found {:?}. Set ZIG to the supported compiler",
         installed.trim()
     );
 
@@ -61,7 +64,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=guillotine_mini");
 }
 
-fn link_full() {
+fn link_full(zig: &std::ffi::OsStr) {
     for name in ["GUILLOTINE_LIB_DIR", "GUILLOTINE_SRC_DIR", "GUILLOTINE_ZIG"] {
         println!("cargo:rerun-if-env-changed={name}");
     }
@@ -69,18 +72,19 @@ fn link_full() {
         PathBuf::from(lib)
     } else if let Some(src) = env::var_os("GUILLOTINE_SRC_DIR") {
         let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("full");
-        let status = Command::new(env::var_os("GUILLOTINE_ZIG").unwrap_or_else(|| "zig".into()))
-            .current_dir(&src)
-            .args([
-                "build",
-                "shared",
-                "-Doptimize=ReleaseFast",
-                "-Dstrip=true",
-                "--prefix",
-            ])
-            .arg(&out)
-            .status()
-            .expect("failed to build full Guillotine");
+        let status =
+            Command::new(env::var_os("GUILLOTINE_ZIG").unwrap_or_else(|| zig.to_os_string()))
+                .current_dir(&src)
+                .args([
+                    "build",
+                    "shared",
+                    "-Doptimize=ReleaseFast",
+                    "-Dstrip=true",
+                    "--prefix",
+                ])
+                .arg(&out)
+                .status()
+                .expect("failed to build full Guillotine");
         assert!(status.success(), "full Guillotine build failed: {status}");
         for input in [
             "src",
@@ -106,16 +110,14 @@ fn link_full() {
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib.display());
 }
 
-/// Full Guillotine uses a different Zig version. Honor an explicit mini
-/// compiler, then PATH, then mise's standard side-by-side installation.
+/// Honor an explicit compiler, then PATH, then mise's standard installation.
 fn mini_zig() -> std::ffi::OsString {
     if let Some(zig) = env::var_os("ZIG") {
         return zig;
     }
-    let supported = Command::new("zig")
-        .arg("version")
-        .output()
-        .is_ok_and(|v| v.status.success() && String::from_utf8_lossy(&v.stdout).trim() == "0.15.2");
+    let supported = Command::new("zig").arg("version").output().is_ok_and(|v| {
+        v.status.success() && String::from_utf8_lossy(&v.stdout).trim() == ZIG_VERSION
+    });
     if supported {
         return "zig".into();
     }
@@ -124,7 +126,7 @@ fn mini_zig() -> std::ffi::OsString {
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/mise")));
     if let Some(data) = data {
-        let compiler = data.join("installs/zig/0.15.2/zig");
+        let compiler = data.join(format!("installs/zig/{ZIG_VERSION}/zig"));
         if compiler.is_file() {
             return compiler.into_os_string();
         }

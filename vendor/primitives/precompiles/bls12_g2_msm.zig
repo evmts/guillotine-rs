@@ -51,7 +51,7 @@ test "bls12_g2_msm - invalid input length not multiple of 288" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** 300;
+    const input = @as([300]u8, @splat(0));
     const result = execute(allocator, &input, 1000000);
 
     try testing.expectError(error.InvalidInput, result);
@@ -61,7 +61,7 @@ test "bls12_g2_msm - single pair gas cost with discount" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** 288;
+    const input = @as([288]u8, @splat(0));
     const k = 1;
     const discount = msmDiscount(k);
     const expected_gas = (BASE_GAS * k * discount) / 1000;
@@ -82,7 +82,7 @@ test "bls12_g2_msm - two pairs discount tier" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** (288 * 2);
+    const input = @as([(288 * 2)]u8, @splat(0));
     const k = 2;
     const discount = msmDiscount(k);
     const expected_gas = (BASE_GAS * k * discount) / 1000;
@@ -105,7 +105,7 @@ test "bls12_g2_msm - four pairs discount tier" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** (288 * 4);
+    const input = @as([(288 * 4)]u8, @splat(0));
     const k = 4;
     const discount = msmDiscount(k);
     const expected_gas = (BASE_GAS * k * discount) / 1000;
@@ -128,7 +128,7 @@ test "bls12_g2_msm - eight pairs discount tier" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** (288 * 8);
+    const input = @as([(288 * 8)]u8, @splat(0));
     const k = 8;
     const discount = msmDiscount(k);
     const expected_gas = (BASE_GAS * k * discount) / 1000;
@@ -151,7 +151,7 @@ test "bls12_g2_msm - sixteen pairs discount tier" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** (288 * 16);
+    const input = @as([(288 * 16)]u8, @splat(0));
     const k = 16;
     const discount = msmDiscount(k);
     const expected_gas = (BASE_GAS * k * discount) / 1000;
@@ -174,7 +174,7 @@ test "bls12_g2_msm - thirty-two pairs discount tier" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** (288 * 32);
+    const input = @as([(288 * 32)]u8, @splat(0));
     const k = 32;
     const discount = msmDiscount(k);
     const expected_gas = (BASE_GAS * k * discount) / 1000;
@@ -197,7 +197,7 @@ test "bls12_g2_msm - sixty-four pairs discount tier" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** (288 * 64);
+    const input = @as([(288 * 64)]u8, @splat(0));
     const k = 64;
     const discount = msmDiscount(k);
     const expected_gas = (BASE_GAS * k * discount) / 1000;
@@ -220,7 +220,7 @@ test "bls12_g2_msm - one hundred twenty-eight pairs discount tier" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** (288 * 128);
+    const input = @as([(288 * 128)]u8, @splat(0));
     const k = 128;
     const discount = msmDiscount(k);
     const expected_gas = (BASE_GAS * k * discount) / 1000;
@@ -243,7 +243,7 @@ test "bls12_g2_msm - out of gas" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** 288;
+    const input = @as([288]u8, @splat(0));
     const k = 1;
     const discount = msmDiscount(k);
     const gas_cost = (BASE_GAS * k * discount) / 1000;
@@ -257,7 +257,7 @@ test "bls12_g2_msm - output length" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const input = [_]u8{0} ** 288;
+    const input = @as([288]u8, @splat(0));
     const result = execute(allocator, &input, 1000000);
 
     if (result) |res| {

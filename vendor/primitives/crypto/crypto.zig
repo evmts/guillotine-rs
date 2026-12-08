@@ -654,7 +654,7 @@ test "address derivation" {
     const address = public_key.toAddress();
 
     // Verify address is not zero
-    const zero_address = [_]u8{0} ** 20;
+    const zero_address = @as([20]u8, @splat(0));
     try testing.expect(!std.mem.eql(u8, &address, &zero_address));
 }
 
@@ -732,7 +732,7 @@ test "invalid signature rejection" {
     try testing.expect(!try unaudited_verifyMessage(wrong_message, signature, expected_address));
 
     // Test with wrong address
-    const wrong_address = [_]u8{0xFF} ** 20;
+    const wrong_address = @as([20]u8, @splat(0xFF));
     try testing.expect(!try unaudited_verifyMessage(message, signature, wrong_address));
 
     // Test with invalid signature
@@ -848,7 +848,7 @@ test "generate private key" {
     try testing.expectEqual(@as(usize, 32), key2.len);
 
     // Keys should not be zero
-    const zero_key = [_]u8{0} ** 32;
+    const zero_key = @as([32]u8, @splat(0));
     try testing.expect(!std.mem.eql(u8, &key1, &zero_key));
     try testing.expect(!std.mem.eql(u8, &key2, &zero_key));
 }
