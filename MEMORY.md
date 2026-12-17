@@ -19,21 +19,44 @@ The hashes catch edits even when a macro obscures a site.
 | tests/e2e.rs and tests/minimal_test.rs | [TEST] Fixtures keep their byte arrays alive across synchronous calls. Direct handles must be destroyed after the last read. |
 | tests/fuzz_ffi.rs | [FUZZ] fuzz_raw_ffi_boundary_safety uses allocated buffers for non-null requests. Invalid lengths must be rejected before any dereference. |
 
+## Optional full Guillotine backend
+
+`full-guillotine` adds a separate ABI. The mini parity script checks only the
+vendored mini symbols. These obligations apply to the external library selected
+by `build.rs` from `GUILLOTINE_LIB_DIR` or built from `GUILLOTINE_SRC_DIR`.
+
+| Boundary | Evidence and residual obligation |
+|---|---|
+| src/full/raw.rs | [ARG] Callers must match the v4 declarations from Guillotine `53dcb8f5`, including C layouts, callback signatures and length units. Copying a raw descriptor does not transfer ownership of its pointers. |
+| src/full_ffi.rs handles and inputs | [ARG] `Evm` rejects null handles, stays on one thread and destroys its handle on drop. Setters must copy any retained input, including nested storage keys. Parallel execution must join all readers before borrowed transaction data and temporary descriptors expire. |
+| src/full_ffi.rs results | [ARG] The library must keep results valid independently of the EVM until the matching result or block deallocator runs. Nonempty slices need aligned, initialized spans within one allocation and within Rust size limits. Error strings must be non-null and NUL-terminated. The wrapper copies code before freeing it and copies nested block outputs and logs before returning them. |
+| src/full_evm.rs host | [ARG] The table and exclusively borrowed database outlive the local handle. Native callbacks must be synchronous, serialized and non-reentrant. `Host::run` catches database panics and records the first error. Address and key reads need 20 and 32 bytes respectively. Account and storage outputs need a writable account record and 32 bytes respectively. Code copies use the smaller of capacity and source length. All writes require disjoint buffers. |
+
+The feature-gated tests in `tests/full_backend.rs` cover callback errors and
+panics, parallel execution and state comparisons. Running them requires the
+external v4 library.
+
 ## Reviewed Rust files
 
 <!-- reviewed inventory -->
 - `benches/evm_bench.rs` · no sites · `5179e0bada1111791a6536c688f6a70e06a812c4305d86a64cd5475dfb2e30d6`
+- `benches/full_vs_revm.rs` · no sites · `8ecde39253e81ff28d8f9e08cf33b2f9471d5dc52a1e5385a0325c759eba0329`
 - `benches/transaction.rs` · no sites · `07294d512bf99c341e9f3519f77ef709e6c948670083a91c54ff8a6c6ce6b2bb`
-- `build.rs` · no sites · `cb2296b43fc3acce81bac812f03adc48b8fe8236ae3234707edfc1b3ea2d684c`
+- `build.rs` · no sites · `57f0e1b99b4848ccea38348e38ae787d9a42e00b5be2afc5e2e85008278e31bf`
+- `examples/full_database.rs` · no sites · `04d627420867751790b981edc36789f4e32c29b6ad6f631bc9c42fd1c542038c`
+- `src/full/raw.rs` · 17, 19, 39, 41, 42, 44, 46, 48, 52, 61, 85, 87, 88, 94, 107, 109, 110, 127, 135, 180, 182, 184, 186, 188, 220, 222, 224, 225, 234, 236, 244, 252, 256, 258, 259, 260, 261, 262, 263, 264, 266, 267, 268, 271, 272, 273, 275, 277, 278, 282, 283, 284, 288, 289, 290, 293, 295, 296, 297, 299, 300, 301, 304, 305, 306, 307, 309, 311, 312, 313, 314, 317, 318, 319, 320, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 333, 335, 337, 338, 339, 340, 342, 343, 346, 347, 348, 351, 352, 353, 355, 356, 357, 358, 359, 361, 362, 366, 368, 371, 372, 376, 377, 380, 381, 385, 386, 389, 391, 395, 398, 399, 400, 402, 403, 405, 408, 409, 412, 413 · `da7d0353fef516fe95e38cbdf5700f6c504b255e608946ad2e1194303517e20b`
+- `src/full_evm.rs` · 107, 272, 273, 274, 275, 277, 278, 283, 295, 296, 297, 298, 299, 301, 302, 303, 306, 312, 313, 314, 315, 318, 319, 331 · `1aab65d295210f5a78c1f0db9950bf5c4e67aa0b6012ed5f462b6dfe650edfc9`
+- `src/full_ffi.rs` · 24, 38, 137, 174, 177, 187, 190, 195, 200, 206, 214, 217, 219, 220, 223, 225, 229, 233, 245, 250, 252, 253, 256, 258, 265, 274, 278, 287, 293, 298, 299, 303, 306, 308, 309, 310, 321, 323, 324, 325, 326, 332, 333, 339, 340, 346, 348, 349, 350, 351, 359, 360, 362, 363, 371, 375, 376, 380, 381, 385, 386, 390, 393, 395, 396, 401, 402, 436, 447, 449, 453, 454, 458, 460, 461, 470, 472, 479, 482, 483, 489, 490, 495, 500, 509, 518, 520 · `b5234e6149d40094e9bd107467d2b1238a02acb7f38b0b770e9356b61d9f116a`
 - `src/guillotine_mini/database_bridge.rs` · 19, 20, 36, 37, 45, 59, 62, 63, 81, 82, 98, 101, 102, 103, 127, 128, 144, 147, 148, 149, 191, 192, 193, 194, 195, 196, 197, 200, 227, 230, 246, 247, 248, 249, 250, 253, 255, 289, 290, 302, 305, 306, 307, 330, 362, 365 · `0b69fd3da8a1ee33b74861278dec66285151efae22c2350a0a59ba4be89f27d5`
 - `src/guillotine_mini/error.rs` · no sites · `5ebb890a910c7057d667e2e475a8d097ce21d5e149c477ae3a32e0bceb2638fa`
 - `src/guillotine_mini/evm.rs` · 74, 128, 150, 189, 197, 209, 213, 214, 215, 216, 239, 242, 245, 246, 247, 249, 250, 268, 269, 277, 280, 281, 298, 299, 310, 311, 342, 343, 346, 349, 350, 355, 358, 367, 371, 373, 375, 385, 389, 391, 393, 433, 439, 443, 444, 445, 478, 480, 487, 488 · `3265f984a98bf14a939c956def5a76d5c74977554a529e1a92e02ed0026f703f`
 - `src/guillotine_mini/ffi.rs` · 14, 15, 16, 17, 18, 24, 25, 26, 27, 28, 29, 30, 33, 44, 47, 50, 53, 60, 61, 75, 77, 78, 79, 80, 88, 89, 92, 93, 94, 96, 97, 102, 103, 113, 114, 115, 121, 122, 130, 133, 136, 139, 142, 145, 151, 160, 161, 162, 163, 171, 173, 182, 184, 194, 195, 196, 197, 206, 207, 208, 218, 219, 220, 232, 237, 247, 249, 250, 251, 252, 253, 258, 261, 268, 270, 271, 272, 282, 283 · `c21318b08efa5e3407c09eda7b638283c45de8387c50fb55d74ad8b058436aca`
 - `src/guillotine_mini/mod.rs` · no sites · `ebc9c1753f4927378c605f416bd0aff7e7cfcbe13845e59287dd3aa2d40fd013`
 - `src/guillotine_mini/types.rs` · no sites · `ad90e0aadfc886c572176378b3d0f894227490741065112108cf3cc7938f873a`
-- `src/lib.rs` · no sites · `845d75e6e74419d94454dc3b8101e900ab2cb238242c9da3fd2ce47132032a5d`
+- `src/lib.rs` · no sites · `a9e898d3993f67e3f8826257a949c43d1d55e2a8d747c8d2f8d2602b5fb75db9`
 - `src/native_keccak.rs` · 12, 13, 15, 28, 31, 36, 37, 38, 39, 54, 70, 84, 86, 90, 108, 110, 114, 118, 127, 134, 149, 151, 154, 165, 167 · `ca33aa06e2c3506e86ca55059f305c2e6208aee0d0d2bb6e60ced2ad1d1c2c34`
 - `tests/e2e.rs` · 868, 876, 882, 885, 886 · `f759a97acb99070a7181af839e0e27d9f546d22f3a7a3d7f634066b3bbcc9d2d`
+- `tests/full_backend.rs` · no sites · `dbdf6d068c494c3fd02cfe04be3f89d5f43d74e6b6b690ba3a53610aa8aac8f2`
 - `tests/fuzz_ffi.rs` · 428, 506, 507, 512, 513, 523, 524, 535, 536, 537, 547, 558, 559, 568, 574, 578, 579, 580, 590, 603, 605, 607, 618, 619, 620 · `b3a87e4d86524ec8c202969bcb6242e95bd83fa65ca50b3f4ee18dae99dc09e3`
 - `tests/minimal_test.rs` · 11, 16, 26, 35, 40, 50, 56, 72, 76, 77, 78, 79, 86, 96, 101, 113, 117, 118, 119, 120, 143, 146, 149, 150, 151, 153, 154, 159, 169, 175, 187, 191, 192, 193, 194, 213, 216, 219, 220, 221, 223, 224, 229, 234, 235, 238, 243, 244, 249, 259, 271, 272, 279, 280, 284 · `2a919f2f326fd31d31e2f60facfecf6101850923198a5d2b1247d89b7c3640e9`
 - `tests/properties.rs` · no sites · `4068c9d99b17ada0677923c6f32056a8508b14b1218fb720e6e18d4e6404aad2`
