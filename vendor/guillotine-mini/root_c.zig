@@ -244,6 +244,14 @@ export fn evm_set_execution_context(
     return false;
 }
 
+/// The transaction price visible to GASPRICE, including the base fee when applicable.
+export fn evm_set_gas_price(handle: ?*EvmHandle, price: ?*const [32]u8) bool {
+    const h = handle orelse return false;
+    const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
+    ctx.evm.gas_price = std.mem.readInt(u256, price orelse return false, .big);
+    return true;
+}
+
 /// Set blockchain context (required before execution)
 export fn evm_set_blockchain_context(
     handle: ?*EvmHandle,

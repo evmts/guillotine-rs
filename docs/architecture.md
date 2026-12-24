@@ -60,6 +60,7 @@ The native boundary consists of 28 `extern "C"` functions declared in [`src/guil
 
 1. **Hardfork Selection (`try_new`):** Maps all 20 supported `revm::primitives::hardfork::SpecId` variants (`FRONTIER` / `FRONTIER_THAWING` -> `"Frontier"`, through `PRAGUE` -> `"Prague"` and `OSAKA` -> `"Osaka"`). Any unknown future spec fails cleanly with `EvmAdapterError::Ffi("unsupported hardfork")`.
 2. **Pre-State & Lazy Database Bridging (`src/guillotine_mini/database_bridge.rs`):**
+   - Sets `GASPRICE` from REVM's `Transaction::effective_gas_price` on every call. Legacy and EIP-2930 calls expose the specified price. Dynamic fees use the base fee plus tip, capped at the maximum fee. This supplies opcode context only and does not charge the sender.
    - Eagerly synchronizes `tx.caller` and the target contract account (`balance`, `nonce`, `code` via `basic()` + `code_by_hash()` fallback when `code_hash != KECCAK_EMPTY`).
    - Registers scoped C ABI callbacks (`StorageLoader::load` and `StorageLoader::load_account`) pointing to a stack-pinned `StorageLoader<'_, DB>` for the duration of `evm_execute`.
    - When native execution hits an absent storage slot or a nested call target without cached code, Zig invokes the callback, which queries REVM's `DB`, caches any loaded code buffer inside `loader.code` until Zig copies it, and captures the first `DB::Error` while returning `false` to abort execution cleanly.

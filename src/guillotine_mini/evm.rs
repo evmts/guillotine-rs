@@ -59,7 +59,7 @@ use revm::{
     context::{Context, TxEnv},
     context_interface::{
         result::{ExecutionResult, Output, ResultAndState, SuccessReason},
-        Cfg,
+        Cfg, Transaction,
     },
     database_interface::Database,
     primitives::{hardfork::SpecId, Address, Bytes, Log as RevmLog, LogData, TxKind, B256, U256},
@@ -230,7 +230,15 @@ where
         let prevrandao = block.prevrandao().unwrap_or_default();
         let prevrandao_bytes: [u8; 32] = prevrandao.into();
         let coinbase_bytes = types::address_to_bytes(&block.beneficiary());
-        let base_fee_bytes = types::u256_to_be_bytes(&U256::from(block.basefee()));
+        let base_fee = block.basefee();
+        let base_fee_bytes = types::u256_to_be_bytes(&U256::from(base_fee));
+        let gas_price = tx.effective_gas_price(u128::from(base_fee));
+        let gas_price_bytes = types::u256_to_be_bytes(&U256::from(gas_price));
+
+        // SAFETY: the live handle is exclusively borrowed and the setter copies the word.
+        if !unsafe { ffi::evm_set_gas_price(self.handle, &gas_price_bytes) } {
+            return Err(EvmAdapterError::Ffi("evm_set_gas_price"));
+        }
 
         // EIP-4844: blob_base_fee
         let blob_base_fee = U256::from(block.blob_gasprice().unwrap_or_default());

@@ -6,7 +6,8 @@
   to initialize the arena in place, preserve pre-state, free FFI buffers, reset
   native state between Rust calls (including clearing access lists and blob
   versioned hashes), allocate-before-free updates for access list and blob hash
-  buffers, report storage writes and execution status, load absent storage slots
+  buffers, set the effective gas price via `evm_set_gas_price`, report storage
+  writes and execution status, load absent storage slots
   through `evm_set_storage_loader`, load call targets without native code
   state through `evm_set_account_loader`, and use saturating memory-range /
   gas-addition arithmetic in system/memory/context opcode handlers so oversized

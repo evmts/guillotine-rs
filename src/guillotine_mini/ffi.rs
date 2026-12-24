@@ -81,6 +81,10 @@ extern "C" {
         calldata_len: usize,
     ) -> bool;
 
+    /// Set the effective GASPRICE as a 32-byte big-endian word.
+    /// Returns false for a null handle or price.
+    pub fn evm_set_gas_price(handle: *mut EvmHandle, price: *const [u8; 32]) -> bool;
+
     /// Set blockchain context (block number, timestamp, coinbase, etc.)
     ///
     /// All u256 parameters are 32-byte big-endian arrays

@@ -449,6 +449,7 @@ fn fuzz_raw_ffi_boundary_safety() {
             ptr::null(),
             0
         ));
+        assert!(!ffi::evm_set_gas_price(ptr::null_mut(), &[0; 32]));
         assert!(!ffi::evm_set_blob_hashes(ptr::null_mut(), ptr::null(), 0));
         assert!(!ffi::evm_execute(ptr::null_mut()));
         assert!(!ffi::evm_has_result(ptr::null_mut()));
@@ -526,6 +527,7 @@ fn fuzz_raw_ffi_boundary_safety() {
 
         let zero20 = [0u8; 20];
         let zero32 = [0u8; 32];
+        assert!(!ffi::evm_set_gas_price(handle, ptr::null()));
 
         for _ in 0..256 {
             let neg_gas = -((rng.next_u64() % (i64::MAX as u64)) as i64) - 1;

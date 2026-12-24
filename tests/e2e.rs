@@ -382,6 +382,63 @@ fn access_list_prewarms_call_target_address_matching_revm() {
 }
 
 #[test]
+fn gasprice_matches_revm_across_transactions() {
+    use revm::{primitives::U256, ExecuteEvm, MainBuilder};
+
+    // GASPRICE, PUSH0, MSTORE, PUSH1 32, PUSH0, RETURN.
+    let code = Bytecode::new_raw(Bytes::from_static(&[
+        0x3a, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3,
+    ]));
+    let sender = address!("a94f5374fce5edbc8e2a8697c15331677e6ebf0b");
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(CONTRACT, AccountInfo::default().with_code(code));
+    db.insert_account_info(
+        sender,
+        AccountInfo {
+            balance: U256::from(1u128 << 120),
+            ..Default::default()
+        },
+    );
+    let ctx = |basefee| {
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|block| block.basefee = basefee)
+            .with_db(db.clone())
+    };
+    let mut evm = GuillotineMiniEvm::try_new(ctx(7)).unwrap();
+
+    for (basefee, price, tip, expected) in [
+        (7, 1u128 << 70, None, 1u128 << 70), // legacy, wider than u64
+        (7, 100, Some(2), 9),                // base fee plus tip
+        (7, 8, Some(2), 8),                  // capped by max fee
+        (0, 0, None, 0),                     // no price left from a previous call
+    ] {
+        let tx = TxEnv::builder()
+            .caller(sender)
+            .kind(TxKind::Call(CONTRACT))
+            .gas_limit(100_000)
+            .gas_price(price)
+            .gas_priority_fee(tip)
+            .build()
+            .unwrap();
+        let reference = ctx(basefee)
+            .build_mainnet()
+            .transact(tx.clone())
+            .unwrap()
+            .result;
+        evm.ctx.block.basefee = basefee;
+        let actual = evm.transact(tx).unwrap().result;
+        assert!(reference.is_success(), "{reference:?}");
+        assert!(actual.is_success(), "{actual:?}");
+        assert_eq!(actual.output(), reference.output());
+        assert_eq!(
+            U256::from_be_slice(actual.output().unwrap()),
+            U256::from(expected)
+        );
+    }
+}
+
+#[test]
 fn eip4844_blob_hashes_match_revm_and_reset_between_calls() {
     use revm::{primitives::b256, ExecuteEvm, MainBuilder};
 

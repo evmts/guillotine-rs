@@ -59,7 +59,8 @@ assert_eq!(outcome.result.output().unwrap()[31], 42);
 ```
 
 The adapter returns output, execution gas, logs and changed storage slots. It
-forwards EIP-2930 access lists and EIP-4844 blob versioned hashes, reads the
+exposes the effective transaction price through `GASPRICE`, forwards EIP-2930
+access lists and EIP-4844 blob versioned hashes, reads the
 caller and destination from the REVM database, loads each nested call target's
 account when execution first calls it, and loads each storage slot from the
 database when execution first reads it. Use REVM itself for full transaction
