@@ -26,6 +26,20 @@ The checkout and crate package carry the native source. Once Cargo has fetched
 the Rust dependencies, the native build works offline. The [publishing guide](PUBLISHING.md)
 describes verification for the 0.1.4 release candidate.
 
+## Add to a project
+
+```toml
+[dependencies]
+# Path to a checkout of this repository.
+guillotine-rs = { path = "../guillotine-rs" }
+revm = "30.2"
+```
+
+The adapter takes and returns REVM 30 types, so keep `revm` on this major
+version. A plain `cargo add revm` selects the latest major version instead, and
+the example below then fails to compile with mismatched `Context` and `TxEnv`
+types.
+
 ## Execute a contract call
 
 ```rust
