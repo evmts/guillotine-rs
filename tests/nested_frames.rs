@@ -1,0 +1,648 @@
+//! Nested call-frame semantics through the public adapter.
+//!
+//! Each scenario is checked twice: against literal values derived from the EVM
+//! rules, and against REVM's own interpreter running the same transaction.
+
+use std::collections::BTreeMap;
+
+use guillotine_rs::GuillotineMiniEvm;
+use revm::{
+    context::{result::ExecutionResult, TxEnv},
+    database::InMemoryDB,
+    primitives::{address, hardfork::SpecId, keccak256, Address, Bytes, TxKind, B256, U256},
+    state::{AccountInfo, Bytecode, EvmState},
+    Context, ExecuteEvm, MainBuilder, MainContext,
+};
+
+const SENDER: Address = address!("a94f5374fce5edbc8e2a8697c15331677e6ebf0b");
+const PARENT: Address = address!("1000000000000000000000000000000000000000");
+const CHILD: Address = address!("2000000000000000000000000000000000000000");
+const GRANDCHILD: Address = address!("3000000000000000000000000000000000000000");
+
+const STOP: u8 = 0x00;
+const ADDRESS: u8 = 0x30;
+const BALANCE: u8 = 0x31;
+const CALLER: u8 = 0x33;
+const CALLVALUE: u8 = 0x34;
+const CALLDATASIZE: u8 = 0x36;
+const RETURNDATASIZE: u8 = 0x3d;
+const RETURNDATACOPY: u8 = 0x3e;
+const COINBASE: u8 = 0x41;
+const TIMESTAMP: u8 = 0x42;
+const NUMBER: u8 = 0x43;
+const PREVRANDAO: u8 = 0x44;
+const GASLIMIT: u8 = 0x45;
+const CHAINID: u8 = 0x46;
+const SELFBALANCE: u8 = 0x47;
+const BASEFEE: u8 = 0x48;
+const BLOBBASEFEE: u8 = 0x4a;
+const MSTORE: u8 = 0x52;
+const SLOAD: u8 = 0x54;
+const SSTORE: u8 = 0x55;
+const JUMPI: u8 = 0x57;
+const JUMPDEST: u8 = 0x5b;
+const TLOAD: u8 = 0x5c;
+const TSTORE: u8 = 0x5d;
+const LOG0: u8 = 0xa0;
+const CREATE: u8 = 0xf0;
+const CALL: u8 = 0xf1;
+const CALLCODE: u8 = 0xf2;
+const RETURN: u8 = 0xf3;
+const DELEGATECALL: u8 = 0xf4;
+const CREATE2: u8 = 0xf5;
+const STATICCALL: u8 = 0xfa;
+const REVERT: u8 = 0xfd;
+const INVALID: u8 = 0xfe;
+const SELFDESTRUCT: u8 = 0xff;
+
+/// Gas forwarded to every nested call.
+const CHILD_GAS: u64 = 300_000;
+
+/// Minimal bytecode builder. Operands are listed with the stack top last.
+#[derive(Clone, Default)]
+struct Asm(Vec<u8>);
+
+impl Asm {
+    fn op(mut self, op: u8) -> Self {
+        self.0.push(op);
+        self
+    }
+
+    fn push(mut self, value: U256) -> Self {
+        let bytes = value.to_be_bytes_trimmed_vec();
+        self.0.push(0x5f + bytes.len() as u8);
+        self.0.extend_from_slice(&bytes);
+        self
+    }
+
+    /// Store `value` at `slot` with `SSTORE` or `TSTORE`.
+    fn store(self, op: u8, slot: u64, value: u64) -> Self {
+        self.push(U256::from(value)).push(U256::from(slot)).op(op)
+    }
+
+    /// Store the stack top in 32-byte memory word `index`.
+    fn save(self, index: u64) -> Self {
+        self.push(U256::from(index * 32)).op(MSTORE)
+    }
+
+    /// Leave the success flag of a call that writes no memory on the stack.
+    fn call(self, op: u8, to: Address, value: u64, input_len: u64) -> Self {
+        self.call_with_gas(op, CHILD_GAS, to, value, input_len)
+    }
+
+    fn call_with_gas(self, op: u8, gas: u64, to: Address, value: u64, input_len: u64) -> Self {
+        let asm = self
+            .push(U256::ZERO)
+            .push(U256::ZERO)
+            .push(U256::from(input_len))
+            .push(U256::ZERO);
+        let asm = match op {
+            CALL | CALLCODE => asm.push(U256::from(value)),
+            _ => asm,
+        };
+        asm.push(U256::from_be_slice(to.as_slice()))
+            .push(U256::from(gas))
+            .op(op)
+    }
+
+    /// Copy one word of return data into memory word `index`.
+    fn save_returned_word(self, index: u64) -> Self {
+        self.push(U256::from(32))
+            .push(U256::ZERO)
+            .push(U256::from(index * 32))
+            .op(RETURNDATACOPY)
+    }
+
+    /// Run `when_input` if there is calldata and `otherwise` if not.
+    fn if_calldata(self, when_input: Asm, otherwise: Asm) -> Self {
+        let mut asm = self.op(CALLDATASIZE);
+        // PUSH2 keeps the destination width fixed.
+        let dest = asm.0.len() + 4 + otherwise.0.len();
+        asm.0.push(0x61);
+        asm.0.extend_from_slice(&(dest as u16).to_be_bytes());
+        asm.0.push(JUMPI);
+        asm.0.extend_from_slice(&otherwise.0);
+        asm.0.push(JUMPDEST);
+        asm.0.extend_from_slice(&when_input.0);
+        asm
+    }
+
+    fn finish(self, op: u8, words: u64) -> Self {
+        self.push(U256::from(words * 32)).push(U256::ZERO).op(op)
+    }
+}
+
+fn word(value: u64) -> U256 {
+    U256::from(value)
+}
+
+fn address_word(address: Address) -> U256 {
+    U256::from_be_slice(address.as_slice())
+}
+
+type Storage = BTreeMap<(Address, U256), U256>;
+
+fn changed_storage(state: &EvmState) -> Storage {
+    state
+        .iter()
+        .flat_map(|(address, account)| {
+            account
+                .changed_storage_slots()
+                .map(|(slot, value)| ((*address, *slot), value.present_value))
+        })
+        .collect()
+}
+
+fn database(contracts: &[(Address, u64, &Asm)]) -> InMemoryDB {
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(SENDER, AccountInfo::from_balance(word(1_000_000)));
+    for (address, balance, code) in contracts {
+        db.insert_account_info(
+            *address,
+            AccountInfo {
+                balance: word(*balance),
+                nonce: 1,
+                ..Default::default()
+            }
+            .with_code(Bytecode::new_raw(code.0.clone().into())),
+        );
+    }
+    db
+}
+
+struct Outcome {
+    words: Vec<U256>,
+    storage: Storage,
+}
+
+/// Run `PARENT` on both engines, require agreement, and return the native outcome.
+fn run(label: &str, db: InMemoryDB, value: u64) -> Outcome {
+    let ctx = || {
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|block| block.basefee = 0)
+            .with_db(db.clone())
+    };
+    let tx = TxEnv::builder()
+        .caller(SENDER)
+        .kind(TxKind::Call(PARENT))
+        .value(word(value))
+        .gas_limit(2_000_000)
+        .gas_price(0)
+        .build()
+        .unwrap();
+    let expected = ctx().build_mainnet().transact(tx.clone()).unwrap();
+    let actual = GuillotineMiniEvm::try_new(ctx())
+        .unwrap()
+        .transact(tx)
+        .unwrap();
+
+    let ExecutionResult::Success {
+        gas_used,
+        gas_refunded,
+        output,
+        logs,
+        ..
+    } = &actual.result
+    else {
+        panic!("{label}: {:?}", actual.result);
+    };
+    let ExecutionResult::Success {
+        gas_used: expected_gas,
+        gas_refunded: expected_refund,
+        output: expected_output,
+        logs: expected_logs,
+        ..
+    } = &expected.result
+    else {
+        panic!("{label}: REVM {:?}", expected.result);
+    };
+    assert_eq!(output.data(), expected_output.data(), "{label}: output");
+    assert_eq!(logs, expected_logs, "{label}: logs");
+    assert_eq!(gas_refunded, expected_refund, "{label}: refund");
+    // The adapter reports execution gas before the intrinsic charge and refund.
+    assert_eq!(
+        gas_used + 21_000 - gas_refunded,
+        *expected_gas,
+        "{label}: gas"
+    );
+    let storage = changed_storage(&actual.state);
+    assert_eq!(
+        storage,
+        changed_storage(&expected.state),
+        "{label}: storage"
+    );
+    Outcome {
+        words: output
+            .data()
+            .chunks(32)
+            .map(U256::from_be_slice)
+            .collect::<Vec<_>>(),
+        storage,
+    }
+}
+
+/// A failed child must undo everything below it, including a grandchild that
+/// succeeded and a reentrant write to a slot its parent had already changed,
+/// while the parent's own earlier writes survive.
+#[test]
+fn failed_child_rolls_back_its_whole_subtree_and_nothing_else() {
+    // Reentered with calldata, the parent overwrites what it wrote earlier.
+    let parent = Asm::default().if_calldata(
+        Asm::default()
+            .store(SSTORE, 0, 0xbad)
+            .store(TSTORE, 0, 0xbad)
+            .op(STOP),
+        Asm::default()
+            .store(SSTORE, 0, 0xa1)
+            .store(TSTORE, 0, 0xa2)
+            .call(CALL, CHILD, 5, 0)
+            .save(0)
+            .op(RETURNDATASIZE)
+            .save(1)
+            .push(U256::ZERO)
+            .op(SLOAD)
+            .save(2)
+            .push(U256::ZERO)
+            .op(TLOAD)
+            .save(3)
+            .op(SELFBALANCE)
+            .save(4)
+            .push(address_word(CHILD))
+            .op(BALANCE)
+            .save(5)
+            .push(address_word(GRANDCHILD))
+            .op(BALANCE)
+            .save(6)
+            // Ask the child for its own slot 1 after the first frame has ended.
+            .call(STATICCALL, CHILD, 0, 1)
+            .op(0x50)
+            .save_returned_word(7)
+            .store(SSTORE, 3, 0xa3)
+            .finish(RETURN, 8),
+    );
+    let grandchild = Asm::default().store(SSTORE, 7, 0x77).op(STOP);
+    let child = |ending: u8| {
+        Asm::default().if_calldata(
+            Asm::default()
+                .push(word(1))
+                .op(SLOAD)
+                .save(0)
+                .finish(RETURN, 1),
+            Asm::default()
+                .store(SSTORE, 1, 0x22)
+                .store(SSTORE, 2, 0) // Clears a nonzero slot and earns a refund.
+                .call(CALL, GRANDCHILD, 3, 0)
+                .op(0x50)
+                .call(CALL, PARENT, 0, 1)
+                .op(0x50)
+                .push(word(0xdead))
+                .save(0)
+                .finish(ending, 1),
+        )
+    };
+
+    for (label, ending, returned) in [("revert", REVERT, 32), ("exceptional halt", INVALID, 0)] {
+        let child = child(ending);
+        let mut db = database(&[
+            (PARENT, 100, &parent),
+            (CHILD, 10, &child),
+            (GRANDCHILD, 1, &grandchild),
+        ]);
+        db.insert_account_storage(CHILD, word(1), word(0x11))
+            .unwrap();
+        db.insert_account_storage(CHILD, word(2), word(0x55))
+            .unwrap();
+        let outcome = run(label, db, 0);
+        assert_eq!(
+            outcome.words,
+            [0, returned, 0xa1, 0xa2, 100, 10, 1, 0x11].map(word),
+            "{label}"
+        );
+        assert_eq!(
+            outcome.storage,
+            Storage::from([
+                ((PARENT, word(0)), word(0xa1)),
+                ((PARENT, word(3)), word(0xa3)),
+            ]),
+            "{label}"
+        );
+    }
+
+    // Control: the same child returning normally commits every one of those effects.
+    let child = child(RETURN);
+    let mut db = database(&[
+        (PARENT, 100, &parent),
+        (CHILD, 10, &child),
+        (GRANDCHILD, 1, &grandchild),
+    ]);
+    db.insert_account_storage(CHILD, word(1), word(0x11))
+        .unwrap();
+    db.insert_account_storage(CHILD, word(2), word(0x55))
+        .unwrap();
+    let outcome = run("success", db, 0);
+    assert_eq!(
+        outcome.words,
+        [1, 32, 0xbad, 0xbad, 95, 12, 4, 0x22].map(word)
+    );
+    assert_eq!(
+        outcome.storage,
+        Storage::from([
+            ((PARENT, word(0)), word(0xbad)),
+            ((PARENT, word(3)), word(0xa3)),
+            ((CHILD, word(1)), word(0x22)),
+            ((CHILD, word(2)), U256::ZERO),
+            ((GRANDCHILD, word(7)), word(0x77)),
+        ])
+    );
+}
+
+/// The call kind decides whose storage is written and which caller, address
+/// and value the callee observes. Proxies depend on the DELEGATECALL row.
+#[test]
+fn call_kinds_select_storage_owner_caller_and_value() {
+    // Record CALLER, ADDRESS and CALLVALUE in slots 1..=3.
+    let recorder = [CALLER, ADDRESS, CALLVALUE]
+        .into_iter()
+        .zip(1u64..)
+        .fold(Asm::default(), |asm, (op, slot)| {
+            asm.op(op).push(word(slot)).op(SSTORE)
+        })
+        .op(STOP);
+
+    for (label, op, tx_value, owner, caller, value) in [
+        ("CALL", CALL, 9, CHILD, PARENT, 4),
+        ("CALLCODE", CALLCODE, 9, PARENT, PARENT, 4),
+        ("DELEGATECALL", DELEGATECALL, 0, PARENT, SENDER, 0),
+    ] {
+        let parent = Asm::default()
+            .call(op, CHILD, 4, 0)
+            .save(0)
+            .finish(RETURN, 1);
+        let db = database(&[(PARENT, 100, &parent), (CHILD, 0, &recorder)]);
+        let outcome = run(label, db, tx_value);
+        assert_eq!(outcome.words, [word(1)], "{label}");
+        let mut expected = Storage::from([
+            ((owner, word(1)), address_word(caller)),
+            ((owner, word(2)), address_word(owner)),
+        ]);
+        if value != 0 {
+            expected.insert((owner, word(3)), word(value));
+        }
+        assert_eq!(outcome.storage, expected, "{label}");
+    }
+}
+
+/// STATICCALL protection must reach frames opened by an ordinary CALL or
+/// DELEGATECALL further down, for every state-changing instruction.
+#[test]
+fn static_context_blocks_every_state_change_in_nested_frames() {
+    let writes = [
+        ("SSTORE", Asm::default().store(SSTORE, 0, 1)),
+        ("TSTORE", Asm::default().store(TSTORE, 0, 1)),
+        ("LOG0", Asm::default().finish(LOG0, 0)),
+        (
+            "CREATE",
+            Asm::default()
+                .push(U256::ZERO)
+                .push(U256::ZERO)
+                .push(U256::ZERO)
+                .op(CREATE),
+        ),
+        (
+            "CREATE2",
+            Asm::default()
+                .push(U256::ZERO)
+                .push(U256::ZERO)
+                .push(U256::ZERO)
+                .push(U256::ZERO)
+                .op(CREATE2),
+        ),
+        (
+            "SELFDESTRUCT",
+            Asm::default().push(address_word(PARENT)).op(SELFDESTRUCT),
+        ),
+        (
+            "CALL with value",
+            Asm::default().call(
+                CALL,
+                address!("00000000000000000000000000000000000000ff"),
+                1,
+                0,
+            ),
+        ),
+    ];
+    for (name, write) in writes {
+        for inner in [CALL, DELEGATECALL] {
+            for (outer, allowed) in [(STATICCALL, 0), (CALL, 1)] {
+                let label = format!("{name} via {outer:#x} -> {inner:#x}");
+                // Forward less gas inward so the child can still report after
+                // the grandchild burns its whole allowance.
+                let child = Asm::default().call_with_gas(inner, 100_000, GRANDCHILD, 0, 0);
+                let child = child.save(0).finish(RETURN, 1);
+                let parent = Asm::default()
+                    .call(outer, CHILD, 0, 0)
+                    .save(0)
+                    .save_returned_word(1)
+                    .finish(RETURN, 2);
+                let grandchild = write.clone().op(STOP);
+                let db = database(&[
+                    (PARENT, 100, &parent),
+                    (CHILD, 100, &child),
+                    (GRANDCHILD, 100, &grandchild),
+                ]);
+                let outcome = run(&label, db, 0);
+                // The child itself completes; only the writing frame fails.
+                assert_eq!(outcome.words, [1, allowed].map(word), "{label}");
+                let writer = if inner == CALL { GRANDCHILD } else { CHILD };
+                let expected = if name == "SSTORE" && allowed == 1 {
+                    Storage::from([((writer, U256::ZERO), word(1))])
+                } else {
+                    Storage::new()
+                };
+                assert_eq!(outcome.storage, expected, "{label}");
+            }
+        }
+    }
+}
+
+/// Contracts deployed during a call get the protocol-defined address, run
+/// their constructor in their own storage, and are callable afterwards. A
+/// reverting constructor leaves only its payload and the spent nonce behind.
+#[test]
+fn factory_deploys_callable_contracts_and_discards_failed_constructors() {
+    const SALT: u64 = 0x5a17;
+    // Runtime: return ADDRESS.
+    let runtime = Asm::default().op(ADDRESS).save(0).finish(RETURN, 1).0;
+    let returns_runtime = |ending: u8| {
+        Asm::default()
+            .push(U256::from_be_slice(&runtime))
+            .save(0)
+            .push(word(runtime.len() as u64))
+            .push(word(32 - runtime.len() as u64))
+            .op(ending)
+            .0
+    };
+    let reverting = returns_runtime(REVERT);
+    // Constructor: SSTORE(0, CALLVALUE), then return the runtime.
+    let mut deploying = Asm::default().op(CALLVALUE).push(U256::ZERO).op(SSTORE).0;
+    deploying.extend(returns_runtime(RETURN));
+
+    // Nonce 0x7f is the largest one that RLP encodes as a bare byte.
+    for (label, op, nonce) in [
+        ("CREATE", CREATE, 1),
+        ("CREATE at nonce 0x7f", CREATE, 0x7e),
+        ("CREATE2", CREATE2, 1),
+    ] {
+        let deploy = |asm: Asm, code: &[u8]| {
+            assert!(code.len() <= 32);
+            let asm = asm.push(U256::from_be_slice(code)).save(9);
+            let asm = if op == CREATE2 {
+                asm.push(word(SALT))
+            } else {
+                asm
+            };
+            asm.push(word(code.len() as u64))
+                .push(word(9 * 32 + 32 - code.len() as u64))
+                .push(word(6))
+                .op(op)
+        };
+        let parent = deploy(Asm::default(), &reverting)
+            .save(0)
+            .op(RETURNDATASIZE)
+            .save(1);
+        let parent = deploy(parent, &deploying)
+            .save(2)
+            .op(RETURNDATASIZE)
+            .save(3)
+            .op(SELFBALANCE)
+            .save(4);
+        // STATICCALL(gas, memory word 2, 0, 0, 0, 0)
+        let parent = (0..4)
+            .fold(parent, |asm, _| asm.push(U256::ZERO))
+            .push(word(64))
+            .op(0x51)
+            .push(word(CHILD_GAS))
+            .op(STATICCALL)
+            .save(5)
+            .save_returned_word(6)
+            .finish(RETURN, 7);
+
+        // The failed CREATE consumes the parent's starting nonce.
+        let created = if op == CREATE {
+            PARENT.create(nonce + 1)
+        } else {
+            PARENT.create2(B256::from(word(SALT)), keccak256(&deploying))
+        };
+        let mut db = database(&[(PARENT, 100, &parent)]);
+        db.cache.accounts.get_mut(&PARENT).unwrap().info.nonce = nonce;
+        let outcome = run(label, db, 0);
+        assert_eq!(
+            outcome.words,
+            [
+                U256::ZERO,
+                word(runtime.len() as u64),
+                address_word(created),
+                U256::ZERO,
+                word(94),
+                word(1),
+                address_word(created),
+            ],
+            "{label}"
+        );
+        assert_eq!(
+            outcome.storage,
+            Storage::from([((created, U256::ZERO), word(6))]),
+            "{label}"
+        );
+    }
+}
+
+/// Every block field reaches its own opcode, in nested frames as well. Distinct
+/// values make a swapped or truncated FFI argument visible.
+#[test]
+fn block_environment_opcodes_match_the_revm_context_in_a_nested_frame() {
+    let coinbase = address!("c01bba5ec01bba5ec01bba5ec01bba5ec01bba5e");
+    let prevrandao = B256::repeat_byte(0xa7);
+    let ctx = || {
+        let child = [
+            COINBASE,
+            TIMESTAMP,
+            NUMBER,
+            PREVRANDAO,
+            GASLIMIT,
+            CHAINID,
+            BASEFEE,
+            BLOBBASEFEE,
+        ]
+        .into_iter()
+        .zip(0u64..)
+        .fold(Asm::default(), |asm, (op, index)| asm.op(op).save(index))
+        .finish(RETURN, 8);
+        let parent = Asm::default()
+            .call(STATICCALL, CHILD, 0, 0)
+            .op(0x50)
+            .push(word(8 * 32))
+            .push(U256::ZERO)
+            .push(U256::ZERO)
+            .op(RETURNDATACOPY)
+            .finish(RETURN, 8);
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| {
+                cfg.spec = SpecId::CANCUN;
+                cfg.chain_id = 0x1234_5678_9abc;
+            })
+            .modify_block_chained(|block| {
+                block.beneficiary = coinbase;
+                block.timestamp = word(0x1_0000_0002);
+                block.number = word(0x2_0000_0003);
+                block.prevrandao = Some(prevrandao);
+                block.difficulty = word(0xd1ff);
+                block.gas_limit = 0x3_0000_0004;
+                block.basefee = 0x4_0000_0005;
+                // Three update fractions above zero: floor(e^3) = 20.
+                block.set_blob_excess_gas_and_price(3 * 3_338_477, 3_338_477);
+            })
+            .with_db(database(&[(PARENT, 0, &parent), (CHILD, 0, &child)]))
+    };
+    let tx = |gas_price: u128| {
+        TxEnv::builder()
+            .caller(SENDER)
+            .kind(TxKind::Call(PARENT))
+            .chain_id(Some(0x1234_5678_9abc))
+            .gas_limit(200_000)
+            .gas_price(gas_price)
+            .build()
+            .unwrap()
+    };
+    let actual = GuillotineMiniEvm::try_new(ctx())
+        .unwrap()
+        .transact(tx(0x4_0000_0005))
+        .unwrap();
+    let words = [
+        address_word(coinbase),
+        word(0x1_0000_0002),
+        word(0x2_0000_0003),
+        U256::from_be_bytes(prevrandao.0),
+        word(0x3_0000_0004),
+        word(0x1234_5678_9abc),
+        word(0x4_0000_0005),
+        word(20),
+    ];
+    let expected: Bytes = words
+        .iter()
+        .flat_map(|word| word.to_be_bytes::<32>())
+        .collect::<Vec<_>>()
+        .into();
+    assert!(actual.result.is_success(), "{:?}", actual.result);
+    assert_eq!(actual.result.output(), Some(&expected));
+
+    // REVM agrees once its fee validation is satisfied.
+    let mut funded = ctx();
+    funded
+        .journaled_state
+        .database
+        .insert_account_info(SENDER, AccountInfo::from_balance(U256::MAX >> 1));
+    let reference = funded.build_mainnet().transact(tx(0x4_0000_0005)).unwrap();
+    assert_eq!(reference.result.output(), Some(&expected));
+}
