@@ -122,8 +122,9 @@ impl Lane {
             return Some((0, 0));
         }
         let off = word::small(off)?;
-        if off + len > self.mem.len() {
-            self.expand(off + len)?;
+        let end = off.checked_add(len)?;
+        if end > self.mem.len() {
+            self.expand(end)?;
         }
         Some((off, len))
     }
@@ -135,7 +136,7 @@ impl Lane {
         if !self.pay(cost(words as u64) - cost(self.mem.len() as u64 / 32)) {
             return None;
         }
-        self.mem.resize(words * 32, 0);
+        self.mem.resize(words.checked_mul(32)?, 0);
         Some(())
     }
 }
@@ -205,13 +206,18 @@ impl Machine {
         load: &mut dyn FnMut(U256) -> Result<U256, E>,
     ) -> Result<(), E> {
         assert!(!cases.is_empty() && cases.len() <= W);
+        assert_eq!(gas.len(), cases.len());
         for (lane, &g) in self.lanes.iter_mut().zip(gas) {
             lane.reset(g);
         }
         self.pending.clear();
         self.pending.push(Group { block: 0, height: 0, mask: u64::MAX >> (W - cases.len()) });
         #[cfg(target_arch = "x86_64")]
-        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("bmi2") {
+        if std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("bmi1")
+            && std::is_x86_feature_detected!("bmi2")
+            && std::is_x86_feature_detected!("lzcnt")
+        {
             // SAFETY: the required CPU features were detected.
             return unsafe { self.run_avx2(job, cases, load) };
         }

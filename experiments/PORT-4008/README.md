@@ -73,10 +73,22 @@ of 7 rounds. A range covers separate benchmark runs: two for *Today*, four for *
   BLOCKHASH, SELFDESTRUCT, value transfer and a non-zero gas price go to REVM.
 - `Outcome` holds the target's storage writes. It has no halt reason, balance or nonce changes.
 - The contracts are small and hand-written. No compiled mainnet contract has been measured.
-- Everything was measured on one shared x86-64 machine with AVX2. Other targets are unmeasured.
+- The original timings above came from one shared x86-64 machine with AVX2.
 
-- This directory is scratch work. In the repository, `scripts/check-memory-audit.py` reports
-  drift for its Rust files until a maintainer reviews and pins them.
+## Apple silicon follow-up
+
+The [M3 Max run](m3-max.txt) on December 25 used Rust 1.100 and Zig 0.17.1
+with the adapter at `435cc187`. The host was busy. We used two build jobs,
+`CARGO_PROFILE_RELEASE_LTO=off`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`
+and `CARGO_PROFILE_RELEASE_DEBUG=0`. Seven rounds of the nine workloads
+found zero sweep differences. Single-threaded route quotes were 7.91× as
+fast as REVM and transfers were 1.50×. All 2,048 external calls still went
+to REVM. Their speed including the detour was 0.91× REVM.
+
+Keep this engine experimental. Token transfers miss the 5× threshold and
+the engine cannot run nested calls itself. This machine ran only the
+portable loop. The x86 path now checks all four required features before
+dispatch and still needs a run on x86 hardware.
 
 ## Threshold
 
@@ -87,3 +99,7 @@ Switch only if, on one thread and with zero mismatches, the lockstep engine:
 - is never slower than 0.9x REVM on an adverse workload.
 
 Drop the experiment if native CALL support leaves `route-quote` below 2x REVM.
+
+The same portable build also passed the five differential tests with
+`PROGRAMS=60000`. All 3,015,936 random cases matched REVM. Of those, 73,241
+used the REVM fallback and cannot independently validate the sweep engine.

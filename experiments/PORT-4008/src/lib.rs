@@ -7,12 +7,15 @@
 //! Cancun rules only.
 
 pub mod asm;
-pub mod exec;
+// The unchecked register file and slot cache belong to one plan and one
+// frozen database. Only Sweep constructs jobs and owns their worker lifetime.
+mod exec;
 pub mod plan;
 pub mod word;
 pub mod workloads;
 
-use exec::{Exit, Job, Machine, Stats};
+pub use exec::Stats;
+use exec::{Exit, Job, Machine};
 use plan::{Fixed, Plan};
 use revm::{
     context::{
