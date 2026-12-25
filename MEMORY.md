@@ -38,6 +38,18 @@ The feature-gated tests in `tests/full_backend.rs` cover callback errors and
 panics, parallel execution and state comparisons. Running them requires the
 external v4 library.
 
+## Sweep experiment
+
+Only the private execution module can construct a worker. A worker is bound
+to one compiled plan, contract and frozen database for its entire run. The
+AVX2 call checks AVX2, BMI1, BMI2 and LZCNT at runtime. The portable loop is
+used on other CPUs. The register file stays at a fixed address for each block.
+The compiler allocates the destination before recycling source slots and
+moves stack reads out of the overwrite range before emitting stores.
+The bounds and aliasing of the two pointer accesses rely on those compiler
+invariants. The differential tests exercise them against REVM. They are
+not a proof of absence of undefined behavior.
+
 ## Reviewed Rust files
 
 <!-- reviewed inventory -->
@@ -46,6 +58,15 @@ external v4 library.
 - `benches/transaction.rs` · no sites · `07294d512bf99c341e9f3519f77ef709e6c948670083a91c54ff8a6c6ce6b2bb`
 - `build.rs` · no sites · `57f0e1b99b4848ccea38348e38ae787d9a42e00b5be2afc5e2e85008278e31bf`
 - `examples/full_database.rs` · no sites · `04d627420867751790b981edc36789f4e32c29b6ad6f631bc9c42fd1c542038c`
+- `experiments/PORT-4008/examples/demo.rs` · no sites · `578b384951f51246dd58d4094a393899e06fdb09b752fb3f8d5d3086a712b189`
+- `experiments/PORT-4008/src/asm.rs` · no sites · `9175425e34db0c00a79291e7eb9f59aca3e2b94f4a2a14b7a10febdbcc951c33`
+- `experiments/PORT-4008/src/bin/bench.rs` · no sites · `f3bc105cd003507c3a6c28ac97c14b46335347c7ad5e968150ae353f854add0f`
+- `experiments/PORT-4008/src/exec.rs` · 222, 339, 355, 361 · `0505f6dddd5c25682aecf630dd2d1e7468f9a21adf22bdcf8fa8703b2b3a0d81`
+- `experiments/PORT-4008/src/lib.rs` · no sites · `5d4767bf7638d98becce556e6d7e087feaf33dea02c1bced7939342f069973f0`
+- `experiments/PORT-4008/src/plan.rs` · no sites · `65b15556cfeb8e316bf531888dad8281190ad617cb6dc18be194f875b62b32a2`
+- `experiments/PORT-4008/src/word.rs` · no sites · `965334c72de1e5f7d91f19c528957c5c169676283c58fc6f530be7f21b839b16`
+- `experiments/PORT-4008/src/workloads.rs` · no sites · `3053ce32f1fba8c1eb617a81be5bdad0c89d379b5a0c7776839bd980bccaec76`
+- `experiments/PORT-4008/tests/differential.rs` · no sites · `a12dc71747bf5e9ffacd869a99a3e76e424e60b41a4aef15c36dd6600d61b12b`
 - `src/full/raw.rs` · 17, 19, 39, 41, 42, 44, 46, 48, 52, 61, 85, 87, 88, 94, 107, 109, 110, 127, 135, 180, 182, 184, 186, 188, 220, 222, 224, 225, 234, 236, 244, 252, 256, 258, 259, 260, 261, 262, 263, 264, 266, 267, 268, 271, 272, 273, 275, 277, 278, 282, 283, 284, 288, 289, 290, 293, 295, 296, 297, 299, 300, 301, 304, 305, 306, 307, 309, 311, 312, 313, 314, 317, 318, 319, 320, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 333, 335, 337, 338, 339, 340, 342, 343, 346, 347, 348, 351, 352, 353, 355, 356, 357, 358, 359, 361, 362, 366, 368, 371, 372, 376, 377, 380, 381, 385, 386, 389, 391, 395, 398, 399, 400, 402, 403, 405, 408, 409, 412, 413 · `da7d0353fef516fe95e38cbdf5700f6c504b255e608946ad2e1194303517e20b`
 - `src/full_evm.rs` · 107, 272, 273, 274, 275, 277, 278, 283, 295, 296, 297, 298, 299, 301, 302, 303, 306, 312, 313, 314, 315, 318, 319, 331 · `1aab65d295210f5a78c1f0db9950bf5c4e67aa0b6012ed5f462b6dfe650edfc9`
 - `src/full_ffi.rs` · 24, 38, 137, 174, 177, 187, 190, 195, 200, 206, 214, 217, 219, 220, 223, 225, 229, 233, 245, 250, 252, 253, 256, 258, 265, 274, 278, 287, 293, 298, 299, 303, 306, 308, 309, 310, 321, 323, 324, 325, 326, 332, 333, 339, 340, 346, 348, 349, 350, 351, 359, 360, 362, 363, 371, 375, 376, 380, 381, 385, 386, 390, 393, 395, 396, 401, 402, 436, 447, 449, 453, 454, 458, 460, 461, 470, 472, 479, 482, 483, 489, 490, 495, 500, 509, 518, 520 · `b5234e6149d40094e9bd107467d2b1238a02acb7f38b0b770e9356b61d9f116a`
