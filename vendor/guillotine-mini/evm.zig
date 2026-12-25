@@ -78,9 +78,8 @@ pub fn Evm(comptime config: EvmConfig) type {
         code: std.AutoHashMap(primitives.Address, []const u8),
         access_list_manager: AccessListManager,
         gas_refund: u64,
-        // Stack of balance snapshots for nested calls (for SELFDESTRUCT revert handling)
-        // Each call pushes a snapshot, and on revert we restore from that snapshot
-        balance_snapshot_stack: std.ArrayList(*std.AutoHashMap(primitives.Address, u256)),
+        /// Balance, nonce and code changes made by this transaction, oldest first.
+        account_journal: std.ArrayList(AccountChange),
         hardfork: Hardfork = Hardfork.DEFAULT,
         fork_transition: ?primitives.ForkTransition = null,
         origin: primitives.Address,
@@ -131,7 +130,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 .code = undefined,
                 .access_list_manager = undefined,
                 .gas_refund = 0,
-                .balance_snapshot_stack = undefined,
+                .account_journal = undefined,
                 .hardfork = hardfork orelse Hardfork.DEFAULT,
                 .block_context = block_context orelse .{
                     .chain_id = 1,
@@ -214,7 +213,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.created_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
             self.selfdestructed_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
             self.touched_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
-            self.balance_snapshot_stack = .empty;
+            self.account_journal = .empty;
 
             // Set blob versioned hashes for EIP-4844
             // CRITICAL: Must copy blob hashes into arena to ensure correct lifetime
@@ -263,30 +262,106 @@ pub fn Evm(comptime config: EvmConfig) type {
             return try self.access_list_manager.accessStorageSlot(contract_address, slot);
         }
 
-        /// Set balance with copy-on-write snapshot for revert handling
-        /// This should be called instead of direct host.setBalance() when inside a frame
-        /// IMPORTANT: Snapshots the balance in ALL active snapshots on the stack, not just the current one.
-        /// This ensures that parent frames can restore state when they revert, even if the balance
-        /// was modified in a nested call.
+        /// The value an account field had before a change. Null means native state
+        /// had no entry, so undoing the change lets `loadAccount` read it again.
+        const AccountChange = struct {
+            address: primitives.Address,
+            previous: union(enum) { balance: ?u256, nonce: ?u64, code: ?[]const u8 },
+        };
+
+        /// Set a balance and record the previous value for `revertTo`.
+        /// Execution must use this instead of writing `balances` or the host directly.
         pub fn setBalanceWithSnapshot(self: *Self, addr: primitives.Address, new_balance: u256) !void {
-            // Snapshot in ALL active snapshots (from outermost to innermost)
-            // This ensures parent frames can restore state even if modified in nested calls
-            for (self.balance_snapshot_stack.items) |snapshot| {
-                if (!snapshot.contains(addr)) {
-                    // Snapshot the current balance before modifying
-                    const current_balance = if (self.host) |h|
-                        h.getBalance(addr)
-                    else
-                        self.balances.get(addr) orelse 0;
-                    try snapshot.put(addr, current_balance);
+            const previous = if (self.host) |h| h.getBalance(addr) else self.balances.get(addr);
+            try self.account_journal.append(self.arena.allocator(), .{ .address = addr, .previous = .{ .balance = previous } });
+            if (self.host) |h| h.setBalance(addr, new_balance) else try self.balances.put(addr, new_balance);
+        }
+
+        /// Set a nonce and record the previous value for `revertTo`.
+        fn setNonceWithSnapshot(self: *Self, addr: primitives.Address, new_nonce: u64) !void {
+            const previous = if (self.host) |h| h.getNonce(addr) else self.nonces.get(addr);
+            try self.account_journal.append(self.arena.allocator(), .{ .address = addr, .previous = .{ .nonce = previous } });
+            if (self.host) |h| h.setNonce(addr, new_nonce) else try self.nonces.put(addr, new_nonce);
+        }
+
+        /// Set code and record the previous value for `revertTo`. Without a host,
+        /// `new_code` must outlive the transaction.
+        fn setCodeWithSnapshot(self: *Self, addr: primitives.Address, new_code: []const u8) !void {
+            const previous = if (self.host) |h| h.getCode(addr) else self.code.get(addr);
+            try self.account_journal.append(self.arena.allocator(), .{ .address = addr, .previous = .{ .code = previous } });
+            if (self.host) |h| h.setCode(addr, new_code) else try self.code.put(addr, new_code);
+        }
+
+        /// Everything a failed CALL or CREATE frame must undo. The maps are copies
+        /// in the transaction arena, so `revertTo` swaps them in and cannot fail.
+        const Checkpoint = struct {
+            gas_refund: u64,
+            log_count: usize,
+            account_change_count: usize,
+            access_list: AccessListSnapshot,
+            selfdestructed_accounts: std.AutoHashMap(primitives.Address, void),
+            storage: std.AutoHashMap(StorageKey, u256),
+            original_storage: std.AutoHashMap(StorageKey, u256),
+            transient: std.AutoHashMap(StorageKey, u256),
+        };
+
+        /// Capture the state before a frame changes it. A frame that succeeds needs
+        /// no commit: its journal entries stay available to its callers' checkpoints.
+        fn checkpoint(self: *Self) !Checkpoint {
+            var slots = try self.storage.storage.clone();
+            if (self.host) |h| {
+                // The host cannot list its slots, but only written ones can change.
+                var written = self.storage.original_storage.keyIterator();
+                while (written.next()) |key| {
+                    try slots.put(key.*, h.getStorage(.{ .bytes = key.address }, key.slot));
                 }
             }
+            return .{
+                .gas_refund = self.gas_refund,
+                .log_count = self.logs.items.len,
+                .account_change_count = self.account_journal.items.len,
+                .access_list = try self.access_list_manager.snapshot(),
+                .selfdestructed_accounts = try self.selfdestructed_accounts.clone(),
+                .storage = slots,
+                .original_storage = try self.storage.original_storage.clone(),
+                .transient = try self.storage.transient.clone(),
+            };
+        }
 
-            // Now set the new balance
+        /// Undo every state change made since `saved`. Use each checkpoint once.
+        fn revertTo(self: *Self, saved: Checkpoint) void {
+            self.gas_refund = saved.gas_refund;
+            self.logs.shrinkRetainingCapacity(saved.log_count);
+            while (self.account_journal.items.len > saved.account_change_count) {
+                const change = self.account_journal.pop().?;
+                switch (change.previous) {
+                    .balance => |previous| if (self.host) |h| h.setBalance(change.address, previous.?) else restoreEntry(&self.balances, change.address, previous),
+                    .nonce => |previous| if (self.host) |h| h.setNonce(change.address, previous.?) else restoreEntry(&self.nonces, change.address, previous),
+                    .code => |previous| if (self.host) |h| h.setCode(change.address, previous.?) else restoreEntry(&self.code, change.address, previous),
+                }
+            }
+            self.access_list_manager.restore(saved.access_list);
+            self.selfdestructed_accounts = saved.selfdestructed_accounts;
             if (self.host) |h| {
-                h.setBalance(addr, new_balance);
+                // A slot first written after the checkpoint still had its original value then.
+                var written = self.storage.original_storage.iterator();
+                while (written.next()) |slot| {
+                    const key = slot.key_ptr.*;
+                    h.setStorage(.{ .bytes = key.address }, key.slot, saved.storage.get(key) orelse slot.value_ptr.*);
+                }
+            }
+            self.storage.storage = saved.storage;
+            self.storage.original_storage = saved.original_storage;
+            self.storage.transient = saved.transient;
+        }
+
+        /// Put back a journalled value. Changes are undone newest first, so an
+        /// entry with a previous value is still present and this never allocates.
+        fn restoreEntry(map: anytype, address: primitives.Address, previous: anytype) void {
+            if (previous) |value| {
+                map.putAssumeCapacity(address, value);
             } else {
-                try self.balances.put(addr, new_balance);
+                _ = map.remove(address);
             }
         }
 
@@ -312,10 +387,11 @@ pub fn Evm(comptime config: EvmConfig) type {
             ) callconv(.c) bool,
         };
 
-        /// Load an account through `account_loader` when `code` has no entry for
-        /// it. Balance and nonce already present in native state are kept.
+        /// Load the parts of an account that native state lacks through
+        /// `account_loader`. Values already present are kept.
         pub fn loadAccount(self: *Self, address: primitives.Address) !void {
-            if (self.host != null or self.code.contains(address)) return;
+            if (self.host != null) return;
+            if (self.code.contains(address) and self.balances.contains(address) and self.nonces.contains(address)) return;
             const loader = self.account_loader orelse return;
             var balance_bytes: [32]u8 = undefined;
             var nonce: u64 = 0;
@@ -324,8 +400,10 @@ pub fn Evm(comptime config: EvmConfig) type {
             if (!loader.load(loader.context, &address.bytes, &balance_bytes, &nonce, &code_ptr, &code_len)) {
                 return errors.CallError.StorageError;
             }
-            const code = if (code_len == 0) &[_]u8{} else try self.arena.allocator().dupe(u8, code_ptr[0..code_len]);
-            try self.code.put(address, code);
+            if (!self.code.contains(address)) {
+                const code = if (code_len == 0) &[_]u8{} else try self.arena.allocator().dupe(u8, code_ptr[0..code_len]);
+                try self.code.put(address, code);
+            }
             if (!self.balances.contains(address)) {
                 try self.balances.put(address, std.mem.readInt(u256, &balance_bytes, .big));
             }
@@ -982,88 +1060,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             const frame_caller = if (current_frame) |frame| frame.address else self.origin;
             const frame_caller_caller = if (current_frame) |frame| frame.caller else self.origin;
 
-            // Snapshot gas refunds before the call
-            // Per Python reference (vm/__init__.py:incorporate_child_on_error), failed calls do not
-            // propagate refunds to parent. Only incorporate_child_on_success adds child refunds.
-            const refund_snapshot = self.gas_refund;
-
-            // Snapshot transient storage before the call (EIP-1153)
-            // Transient storage must be reverted on call failure
-            var transient_snapshot = std.AutoHashMap(StorageKey, u256).init(self.arena.allocator());
-            var it = self.storage.transient.iterator();
-            while (it.next()) |entry| {
-                transient_snapshot.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                    // Memory allocation failed during snapshot - fail the call
-                    return makeFailure(self.arena.allocator(), gas);
-                };
-            }
-
-            // Snapshot selfdestructed_accounts before the call (EIP-6780 revert handling)
-            // On revert, accounts marked for deletion during the reverted call must be removed
-            var selfdestruct_snapshot = std.AutoHashMap(primitives.Address, void).init(self.arena.allocator());
-            var selfdestruct_it = self.selfdestructed_accounts.iterator();
-            while (selfdestruct_it.next()) |entry| {
-                selfdestruct_snapshot.put(entry.key_ptr.*, {}) catch {
-                    // Memory allocation failed during snapshot - fail the call
-                    return makeFailure(self.arena.allocator(), gas);
-                };
-            }
-
-            // Snapshot warm addresses and storage slots before the call (EIP-2929)
-            // Per Python reference (incorporate_child_on_error), accessed_addresses
-            // and accessed_storage_keys are only propagated on success, not on failure
-            var access_list_snapshot = self.access_list_manager.snapshot() catch {
-                return makeFailure(self.arena.allocator(), gas);
-            };
-            defer access_list_snapshot.deinit();
-
-            // Snapshot original_storage before the call
-            // This is critical for correct SSTORE gas calculation after reverts
-            // When a call reverts, any entries added to original_storage during that call
-            // must be removed, otherwise subsequent SSTOREs will use stale original values
-            // and incorrectly calculate gas costs and refunds
-            var original_storage_snapshot = std.AutoHashMap(StorageKey, u256).init(self.arena.allocator());
-            var original_storage_it = self.storage.original_storage.iterator();
-            while (original_storage_it.next()) |entry| {
-                original_storage_snapshot.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                    return makeFailure(self.arena.allocator(), gas);
-                };
-            }
-
-            // Snapshot storage before the call
-            // We need to track which slots existed and their values
-            // On revert, we restore to this exact state (remove new slots, restore modified slots)
-            var storage_snapshot = std.AutoHashMap(StorageKey, u256).init(self.arena.allocator());
-            if (self.host) |h| {
-                // In host mode, we need to ask the host for current storage values
-                // But we don't have a way to enumerate all slots, so we track what we've seen
-                // For now, we'll snapshot original_storage keys since those are the accessed slots
-                var orig_it = self.storage.original_storage.iterator();
-                while (orig_it.next()) |entry| {
-                    const addr = primitives.Address.Address{ .bytes = entry.key_ptr.*.address };
-                    const current_val = h.getStorage(addr, entry.key_ptr.*.slot);
-                    storage_snapshot.put(entry.key_ptr.*, current_val) catch {
-                        return makeFailure(self.arena.allocator(), gas);
-                    };
-                }
-            } else {
-                var storage_it = self.storage.storage.iterator();
-                while (storage_it.next()) |entry| {
-                    storage_snapshot.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                        return makeFailure(self.arena.allocator(), gas);
-                    };
-                }
-            }
-
-            // Snapshot balances before the call (for SELFDESTRUCT revert handling)
-            // We use copy-on-write: addresses are snapshotted when first modified via setBalanceWithSnapshot
-            var balance_snapshot = std.AutoHashMap(primitives.Address, u256).init(self.arena.allocator());
-
-            // Push the snapshot onto the stack so nested calls can snapshot in parent snapshots
-            self.balance_snapshot_stack.append(self.arena.allocator(), &balance_snapshot) catch {
-                return makeFailure(self.arena.allocator(), gas);
-            };
-            defer _ = self.balance_snapshot_stack.pop();
+            const saved = self.checkpoint() catch return makeFailure(self.arena.allocator(), gas);
 
             const execution_caller: primitives.Address = switch (call_type) {
                 .Call, .StaticCall => frame_caller,
@@ -1087,10 +1084,12 @@ pub fn Evm(comptime config: EvmConfig) type {
 
                 // Transfer balance using snapshot mechanism for proper revert handling
                 self.setBalanceWithSnapshot(frame_caller, caller_balance - value) catch {
+                    self.revertTo(saved);
                     return makeFailure(self.arena.allocator(), gas);
                 };
                 const callee_balance = if (self.host) |h| h.getBalance(address) else self.balances.get(address) orelse 0;
                 self.setBalanceWithSnapshot(address, callee_balance + value) catch {
+                    self.revertTo(saved);
                     return makeFailure(self.arena.allocator(), gas);
                 };
             }
@@ -1132,6 +1131,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                         gas,
                     ) catch |err| {
                         std.debug.print("Custom precompile execution error: {}\n", .{err});
+                        self.revertTo(saved);
                         return makeFailure(self.arena.allocator(), 0);
                     };
 
@@ -1154,6 +1154,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                     ) catch |err| {
                         // On error, return failure
                         std.debug.print("Precompile execution error: {}\n", .{err});
+                        self.revertTo(saved);
                         return makeFailure(self.arena.allocator(), 0);
                     };
 
@@ -1194,95 +1195,17 @@ pub fn Evm(comptime config: EvmConfig) type {
                 self.hardfork,
                 is_static,
             ) catch {
+                self.revertTo(saved);
                 return makeFailure(self.arena.allocator(), 0);
             }) catch {
+                self.revertTo(saved);
                 return makeFailure(self.arena.allocator(), 0);
             };
-            errdefer _ = self.frames.pop();
+            defer _ = self.frames.pop();
 
             // Execute frame (don't cache pointer - it may become invalid during nested calls)
             self.frames.items[self.frames.items.len - 1].execute() catch {
-                // std.debug.print("CALL FAILED: execution error {} (addr={any})\n", .{err, address.bytes});
-                _ = self.frames.pop();
-
-                // Restore gas refunds on failure
-                // Per Python: incorporate_child_on_error does NOT add child's refund_counter
-                self.gas_refund = refund_snapshot;
-
-                // Restore warm addresses and storage slots on failure (EIP-2929)
-                self.access_list_manager.restore(access_list_snapshot) catch {
-                    return makeFailure(self.arena.allocator(), 0);
-                };
-
-                // Restore storage on failure
-                // IMPORTANT: Identify slots to delete BEFORE restoring original_storage
-                // First, identify slots that were added during the call (exist in original_storage but not in snapshot)
-                var added_slots: std.ArrayList(StorageKey) = .empty;
-                added_slots.ensureTotalCapacity(self.arena.allocator(), 10) catch {
-                    return makeFailure(self.arena.allocator(), 0);
-                };
-                var orig_check_it = self.storage.original_storage.iterator();
-                while (orig_check_it.next()) |entry| {
-                    if (!original_storage_snapshot.contains(entry.key_ptr.*)) {
-                        added_slots.append(self.arena.allocator(), entry.key_ptr.*) catch {
-                            return makeFailure(self.arena.allocator(), 0);
-                        };
-                    }
-                }
-
-                // Second, restore original_storage to remove entries added during the call
-                self.storage.original_storage.clearRetainingCapacity();
-                var original_storage_restore_it = original_storage_snapshot.iterator();
-                while (original_storage_restore_it.next()) |entry| {
-                    self.storage.original_storage.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                        return makeFailure(self.arena.allocator(), 0);
-                    };
-                }
-
-                // Third, restore storage values from snapshot
-                var storage_restore_it = storage_snapshot.iterator();
-                while (storage_restore_it.next()) |entry| {
-                    if (self.host) |h| {
-                        const addr = primitives.Address{ .bytes = entry.key_ptr.*.address };
-                        h.setStorage(addr, entry.key_ptr.*.slot, entry.value_ptr.*);
-                    } else {
-                        self.storage.storage.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                            return makeFailure(self.arena.allocator(), 0);
-                        };
-                    }
-                }
-
-                // Fourth, delete slots that were added during the call
-                for (added_slots.items) |slot_key| {
-                    if (self.host) |h| {
-                        h.setStorage(Address{ .bytes = slot_key.address }, slot_key.slot, 0);
-                    } else {
-                        _ = self.storage.storage.remove(slot_key);
-                    }
-                }
-
-                // Restore balances on failure (handles SELFDESTRUCT balance transfers)
-                var balance_restore_it = balance_snapshot.iterator();
-                while (balance_restore_it.next()) |entry| {
-                    if (self.host) |h| {
-                        h.setBalance(entry.key_ptr.*, entry.value_ptr.*);
-                    } else {
-                        self.balances.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                            return makeFailure(self.arena.allocator(), 0);
-                        };
-                    }
-                }
-
-                // Restore transient storage on failure (EIP-1153)
-                self.storage.clearTransient();
-                var restore_it = transient_snapshot.iterator();
-                while (restore_it.next()) |entry| {
-                    self.storage.transient.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                        // Critical: cannot restore transient storage - return failure with remaining gas
-                        return makeFailure(self.arena.allocator(), 0);
-                    };
-                }
-
+                self.revertTo(saved);
                 return makeFailure(self.arena.allocator(), 0);
             };
 
@@ -1307,114 +1230,8 @@ pub fn Evm(comptime config: EvmConfig) type {
             };
             // std.debug.print("DEBUG inner_call result: address={any} success={} reverted={} frames={}\n", .{address.bytes, result.success, frame.reverted, self.frames.items.len});
 
-            // Restore gas refunds on revert
-            // Per Python: incorporate_child_on_error does NOT add child's refund_counter
-            // This applies to both reverts and exceptional halts
-            if (frame.reverted) {
-                self.gas_refund = refund_snapshot;
-            }
+            if (frame.reverted) self.revertTo(saved);
 
-            // Restore warm addresses and storage slots on revert (EIP-2929)
-            if (frame.reverted) {
-                self.access_list_manager.restore(access_list_snapshot) catch {
-                    return makeFailure(self.arena.allocator(), 0);
-                };
-            }
-
-            // Restore storage on revert
-            if (frame.reverted) {
-                // IMPORTANT: Identify slots to delete BEFORE restoring original_storage
-                // First, identify slots that were added during the call (exist in original_storage but not in snapshot)
-                var added_slots: std.ArrayList(StorageKey) = .empty;
-                added_slots.ensureTotalCapacity(self.arena.allocator(), 10) catch {
-                    return makeFailure(self.arena.allocator(), 0);
-                };
-                var orig_check_it = self.storage.original_storage.iterator();
-                while (orig_check_it.next()) |entry| {
-                    if (!original_storage_snapshot.contains(entry.key_ptr.*)) {
-                        added_slots.append(self.arena.allocator(), entry.key_ptr.*) catch {
-                            return makeFailure(self.arena.allocator(), 0);
-                        };
-                    }
-                }
-
-                // Second, restore original_storage to remove entries added during the call
-                self.storage.original_storage.clearRetainingCapacity();
-                var original_storage_restore_it = original_storage_snapshot.iterator();
-                while (original_storage_restore_it.next()) |entry| {
-                    self.storage.original_storage.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                        return makeFailure(self.arena.allocator(), 0);
-                    };
-                }
-
-                // Third, restore storage values from snapshot
-                var storage_restore_it = storage_snapshot.iterator();
-                while (storage_restore_it.next()) |entry| {
-                    if (self.host) |h| {
-                        const addr = primitives.Address{ .bytes = entry.key_ptr.*.address };
-                        h.setStorage(addr, entry.key_ptr.*.slot, entry.value_ptr.*);
-                    } else {
-                        self.storage.storage.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                            return makeFailure(self.arena.allocator(), 0);
-                        };
-                    }
-                }
-
-                // Fourth, delete slots that were added during the call
-                for (added_slots.items) |slot_key| {
-                    if (self.host) |h| {
-                        h.setStorage(Address{ .bytes = slot_key.address }, slot_key.slot, 0);
-                    } else {
-                        _ = self.storage.storage.remove(slot_key);
-                    }
-                }
-            }
-
-            // Restore transient storage on revert (EIP-1153)
-            if (frame.reverted) {
-                self.storage.clearTransient();
-                var restore_it = transient_snapshot.iterator();
-                while (restore_it.next()) |entry| {
-                    self.storage.transient.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                        return makeFailure(self.arena.allocator(), 0);
-                    };
-                }
-            }
-
-            // Restore selfdestructed_accounts on revert (EIP-6780)
-            // This ensures that SELFDESTRUCT operations in reverted calls don't affect the final state
-            if (frame.reverted) {
-                self.selfdestructed_accounts.clearRetainingCapacity();
-                var restore_selfdestruct_it = selfdestruct_snapshot.iterator();
-                while (restore_selfdestruct_it.next()) |entry| {
-                    self.selfdestructed_accounts.put(entry.key_ptr.*, {}) catch {
-                        return makeFailure(self.arena.allocator(), 0);
-                    };
-                }
-            }
-
-            // Restore balances on revert (handles SELFDESTRUCT balance transfers and value transfers)
-            if (frame.reverted) {
-                var balance_restore_it = balance_snapshot.iterator();
-                while (balance_restore_it.next()) |entry| {
-                    if (self.host) |h| {
-                        h.setBalance(entry.key_ptr.*, entry.value_ptr.*);
-                    } else {
-                        self.balances.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                            return makeFailure(self.arena.allocator(), 0);
-                        };
-                    }
-                }
-            }
-
-            // if (frame.reverted) {
-            //     std.debug.print("CALL FAILED: reverted (addr={any})\n", .{address.bytes});
-            // }
-
-            // Pop frame from stack
-            _ = self.frames.pop();
-
-            // std.debug.print("RETURN: addr={any} success={} gas_left={}\n", .{address.bytes, result.success, result.gas_left});
             // No cleanup needed - arena handles it
             return result;
         }
@@ -1627,11 +1444,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                     else
                         self.nonces.get(caller) orelse 0;
 
-                    if (self.host) |h| {
-                        h.setNonce(caller, caller_nonce + 1);
-                    } else {
-                        try self.nonces.put(caller, caller_nonce + 1);
-                    }
+                    try self.setNonceWithSnapshot(caller, caller_nonce + 1);
                 }
 
                 // Per Python reference (system.py:105-112): On collision, the gas is NOT refunded.
@@ -1657,19 +1470,14 @@ pub fn Evm(comptime config: EvmConfig) type {
                 else
                     self.nonces.get(caller) orelse 0;
 
-                if (self.host) |h| {
-                    h.setNonce(caller, caller_nonce + 1);
-                } else {
-                    try self.nonces.put(caller, caller_nonce + 1);
-                }
+                try self.setNonceWithSnapshot(caller, caller_nonce + 1);
             }
 
+            // The caller's nonce and the warm address outlive a failed creation.
+            const saved = try self.checkpoint();
+
             // Set nonce of new contract to 1 (EVM spec: contracts start with nonce 1)
-            if (self.host) |h| {
-                h.setNonce(new_address, 1);
-            } else {
-                try self.nonces.put(new_address, 1);
-            }
+            try self.setNonceWithSnapshot(new_address, 1);
 
             // EIP-6780 (Cancun): Mark account as created BEFORE execution
             // Per Python reference (interpreter.py:174): mark_account_created happens BEFORE process_message
@@ -1677,39 +1485,12 @@ pub fn Evm(comptime config: EvmConfig) type {
             // This is required for SELFDESTRUCT to correctly identify same-tx creations
             try self.created_accounts.put(new_address, {});
 
-            // Snapshot gas refunds before executing init code
-            // Per Python reference (vm/__init__.py:incorporate_child_on_error), failed creates do not
-            // propagate refunds to parent. Only incorporate_child_on_success adds child refunds.
-            const refund_snapshot = self.gas_refund;
-
-            // Snapshot warm addresses and storage slots before executing init code (EIP-2929)
-            // Per Python reference (incorporate_child_on_error), accessed_addresses
-            // and accessed_storage_keys are only propagated on success, not on failure
-            var access_list_snapshot = try self.access_list_manager.snapshot();
-            defer access_list_snapshot.deinit();
-
-            // Snapshot balances before execution (for SELFDESTRUCT revert handling)
-            // We use copy-on-write: addresses are snapshotted when first modified via setBalanceWithSnapshot
-            var balance_snapshot = std.AutoHashMap(primitives.Address, u256).init(self.arena.allocator());
-
-            // Push the snapshot onto the stack so nested calls can snapshot in parent snapshots
-            try self.balance_snapshot_stack.append(self.arena.allocator(), &balance_snapshot);
-            defer _ = self.balance_snapshot_stack.pop();
-
             // Transfer balance if value > 0 using snapshot mechanism for proper revert handling
             if (value > 0) {
                 const caller_balance = if (self.host) |h| h.getBalance(caller) else self.balances.get(caller) orelse 0;
                 try self.setBalanceWithSnapshot(caller, caller_balance - value);
                 const new_addr_balance = if (self.host) |h| h.getBalance(new_address) else self.balances.get(new_address) orelse 0;
                 try self.setBalanceWithSnapshot(new_address, new_addr_balance + value);
-            }
-
-            // Snapshot selfdestructed_accounts before executing init code (EIP-6780 revert handling)
-            // If CREATE fails, any SELFDESTRUCTs in the init code must be reverted
-            var create_selfdestruct_snapshot = std.AutoHashMap(primitives.Address, void).init(self.arena.allocator());
-            var create_selfdestruct_it = self.selfdestructed_accounts.iterator();
-            while (create_selfdestruct_it.next()) |entry| {
-                try create_selfdestruct_snapshot.put(entry.key_ptr.*, {});
             }
 
             // Execute initialization code
@@ -1725,169 +1506,56 @@ pub fn Evm(comptime config: EvmConfig) type {
                 self.hardfork,
                 false, // CREATE/CREATE2 are never static (can't create contracts in static context)
             ));
-            errdefer _ = self.frames.pop();
+            defer _ = self.frames.pop();
 
             // Execute frame
             self.frames.items[self.frames.items.len - 1].execute() catch {
-                const failed_frame = &self.frames.items[self.frames.items.len - 1];
-                const error_output = failed_frame.output; // Capture output before popping
-                _ = self.frames.pop();
-
-                // Revert nonce on execution error
-                if (self.host) |h| {
-                    h.setNonce(new_address, 0);
-                } else {
-                    _ = self.nonces.remove(new_address);
-                }
-
-                // Restore gas refunds on failure
-                // Per Python: incorporate_child_on_error does NOT add child's refund_counter
-                self.gas_refund = refund_snapshot;
-
-                // Restore warm addresses and storage slots on failure (EIP-2929)
-                try self.access_list_manager.restore(access_list_snapshot);
-
-                // Restore balances on error (handles SELFDESTRUCT balance transfers and value transfers)
-                var balance_restore_it = balance_snapshot.iterator();
-                while (balance_restore_it.next()) |entry| {
-                    if (self.host) |h| {
-                        h.setBalance(entry.key_ptr.*, entry.value_ptr.*);
-                    } else {
-                        try self.balances.put(entry.key_ptr.*, entry.value_ptr.*);
-                    }
-                }
-
+                self.revertTo(saved);
                 return .{
                     .address = primitives.ZERO_ADDRESS,
                     .success = false,
                     .gas_left = 0,
-                    .output = error_output,
+                    .output = &[_]u8{},
                 };
             };
 
             // Get frame results
             const frame = &self.frames.items[self.frames.items.len - 1];
-            var gas_left = @as(u64, @intCast(@max(frame.gas_remaining, 0)));
-            var success = !frame.reverted;
-            const frame_output = frame.output; // Capture output
+            const gas_left = @as(u64, @intCast(@max(frame.gas_remaining, 0)));
 
-            // If successful, check deposit cost and code size, then deploy
-            if (success) {
-                // Charge code deposit cost (200 gas per byte) if there's output
-                if (frame_output.len > 0) {
-                    const deposit_cost = @as(u64, @intCast(frame_output.len)) * GasConstants.CreateDataGas;
-                    if (gas_left < deposit_cost) {
-                        // Out of gas during code deposit -> creation fails
-                        success = false;
-                        gas_left = 0;
-                    }
-                }
-
-                if (success and frame_output.len > 0) {
-                    // Check code size limit (EIP-170: 24576 bytes)
-                    const max_code_size = 24576;
-                    if (frame_output.len > max_code_size) {
-                        _ = self.frames.pop();
-
-                        // Revert nonce on failure
-                        if (self.host) |h| {
-                            h.setNonce(new_address, 0);
-                        } else {
-                            _ = self.nonces.remove(new_address);
-                        }
-
-                        // Restore gas refunds on failure
-                        // Per Python: incorporate_child_on_error does NOT add child's refund_counter
-                        self.gas_refund = refund_snapshot;
-
-                        // Restore warm addresses and storage slots on failure (EIP-2929)
-                        try self.access_list_manager.restore(access_list_snapshot);
-
-                        // Restore balances on failure (handles SELFDESTRUCT balance transfers and value transfers)
-                        var balance_restore_it = balance_snapshot.iterator();
-                        while (balance_restore_it.next()) |entry| {
-                            if (self.host) |h| {
-                                h.setBalance(entry.key_ptr.*, entry.value_ptr.*);
-                            } else {
-                                try self.balances.put(entry.key_ptr.*, entry.value_ptr.*);
-                            }
-                        }
-
-                        // Restore selfdestructed_accounts on failure (EIP-6780)
-                        self.selfdestructed_accounts.clearRetainingCapacity();
-                        var restore_create_selfdestruct_it = create_selfdestruct_snapshot.iterator();
-                        while (restore_create_selfdestruct_it.next()) |entry| {
-                            try self.selfdestructed_accounts.put(entry.key_ptr.*, {});
-                        }
-
-                        // Per Python reference: code size violation raises OutOfGasError, consuming all gas
-                        // execution-specs/src/ethereum/forks/constantinople/vm/interpreter.py
-                        return .{
-                            .address = primitives.ZERO_ADDRESS,
-                            .success = false,
-                            .gas_left = 0, // Consume all remaining gas on code size violation
-                            .output = frame_output,
-                        };
-                    }
-
-                    // Deploy code and deduct deposit gas
-                    if (self.host) |h| {
-                        // When using a host, update host's code directly
-                        h.setCode(new_address, frame_output);
-                    } else {
-                        // When not using a host, store in EVM's code map
-                        const code_copy = try self.arena.allocator().alloc(u8, frame_output.len);
-                        @memcpy(code_copy, frame_output);
-                        try self.code.put(new_address, code_copy);
-                    }
-                    const deposit_cost = @as(u64, @intCast(frame_output.len)) * GasConstants.CreateDataGas;
-                    gas_left -= deposit_cost;
-                } else if (success) {
-                    // Deploy empty code (output.len == 0)
-                    if (self.host) |h| {
-                        h.setCode(new_address, &[_]u8{});
-                    } else {
-                        try self.code.put(new_address, &[_]u8{});
-                    }
-                }
-            } else {
-                // Reverse state changes on revert
-                // Revert nonce to 0
-                if (self.host) |h| {
-                    h.setNonce(new_address, 0);
-                } else {
-                    _ = self.nonces.remove(new_address);
-                }
-
-                // Restore balances on revert (handles SELFDESTRUCT balance transfers and value transfers)
-                var balance_restore_it = balance_snapshot.iterator();
-                while (balance_restore_it.next()) |entry| {
-                    if (self.host) |h| {
-                        h.setBalance(entry.key_ptr.*, entry.value_ptr.*);
-                    } else {
-                        try self.balances.put(entry.key_ptr.*, entry.value_ptr.*);
-                    }
-                }
-
-                // Restore selfdestructed_accounts on failure (EIP-6780)
-                self.selfdestructed_accounts.clearRetainingCapacity();
-                var restore_create_selfdestruct_it = create_selfdestruct_snapshot.iterator();
-                while (restore_create_selfdestruct_it.next()) |entry| {
-                    try self.selfdestructed_accounts.put(entry.key_ptr.*, {});
-                }
+            if (frame.reverted) {
+                self.revertTo(saved);
+                return .{
+                    .address = primitives.ZERO_ADDRESS,
+                    .success = false,
+                    .gas_left = gas_left,
+                    .output = frame.output,
+                };
             }
 
-            // Pop frame
-            _ = self.frames.pop();
+            // Reject code above the EIP-170 limit (24576 bytes) or without gas for its
+            // deposit (200 per byte). Like any exceptional halt, both consume all gas,
+            // undo the frame and return no data.
+            const max_code_size = 24576;
+            const deposit_cost = @as(u64, @intCast(frame.output.len)) * GasConstants.CreateDataGas;
+            if (frame.output.len > max_code_size or gas_left < deposit_cost) {
+                self.revertTo(saved);
+                return .{
+                    .address = primitives.ZERO_ADDRESS,
+                    .success = false,
+                    .gas_left = 0,
+                    .output = &[_]u8{},
+                };
+            }
 
-            // According to EIP-1014 and CREATE semantics:
-            // - On success: return_data should be empty
-            // - On failure/revert: return_data should contain the child's output
+            try self.setCodeWithSnapshot(new_address, try self.arena.allocator().dupe(u8, frame.output));
+
+            // Per EIP-1014, a successful creation returns no data.
             return .{
-                .address = if (success) new_address else primitives.ZERO_ADDRESS,
-                .success = success,
-                .gas_left = gas_left,
-                .output = if (success) &[_]u8{} else frame_output,
+                .address = new_address,
+                .success = true,
+                .gas_left = gas_left - deposit_cost,
+                .output = &[_]u8{},
             };
         }
 

@@ -9,7 +9,8 @@
   buffers, set the effective gas price via `evm_set_gas_price`, report storage
   writes and execution status, load absent storage slots
   through `evm_set_storage_loader`, load call targets without native code
-  state through `evm_set_account_loader`, and use saturating memory-range /
+  state through `evm_set_account_loader`, undo every change of a failed nested
+  call or creation through one checkpoint, and use saturating memory-range /
   gas-addition arithmetic in system/memory/context opcode handlers so oversized
   `u256` offsets return `OutOfGas` instead of panicking under `ReleaseSafe`. The
   in-place initialization follows the maintained upstream implementation.
