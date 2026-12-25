@@ -8,7 +8,8 @@ Three silent, captioned 1280x720 videos at 24 fps, drawn with Pillow and encoded
 | `product` | How do I run one contract call and confirm the answer? |
 | `engineering` | How does a storage read travel from the Zig engine to a REVM database and back? |
 
-Captions are burned in and also written to `captions/*.vtt` for later voiceover.
+The renderer burns captions into each video and generates its output VTT
+from the same cues. Use `--captions` to refresh the tracked caption files.
 All facts describe commit `da37498460e31c92a0f1c2ccb9c192d0d76438ea` on 25 December 2026.
 
 ## Render and check
@@ -22,7 +23,9 @@ python3 render.py --stills /tmp/stills product    # one PNG per caption
 ```
 
 Made with Python 3, Pillow 13.0.0, ffmpeg 6.1.1 (libx264), Inter and JetBrains Mono from
-`/usr/share/fonts`. DejaVu Sans and DejaVu Sans Mono are the fallbacks; run the layout check again if you use them.
+`/usr/share/fonts`. The renderer also searches the user and system font folders on macOS.
+It falls back to DejaVu Sans and DejaVu Sans Mono, then Arial and Courier New.
+Rerun the layout check when fonts change.
 
 `checks.py` fails on text outside its area, overlapping text, caption gaps, captions above 17
 characters a second, a length outside 45 to 90 seconds, excerpts that differ from the checkout, any

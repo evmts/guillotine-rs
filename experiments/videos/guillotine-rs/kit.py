@@ -16,11 +16,11 @@ TEXT, DIM = "#EEF1F5", "#9CA8B6"
 RUST, ZIG, DB, WARN = "#F08A5D", "#46C2A8", "#8EA4FF", "#F2C14E"
 
 FONT_FILES = {
-    "sans": ("Inter-Regular.otf", "DejaVuSans.ttf"),
-    "bold": ("Inter-SemiBold.otf", "DejaVuSans-Bold.ttf"),
-    "head": ("InterDisplay-Bold.otf", "DejaVuSans-Bold.ttf"),
-    "mono": ("JetBrainsMono-Regular.ttf", "DejaVuSansMono.ttf"),
-    "monob": ("JetBrainsMono-Bold.ttf", "DejaVuSansMono-Bold.ttf"),
+    "sans": ("Inter-Regular.otf", "DejaVuSans.ttf", "Arial.ttf"),
+    "bold": ("Inter-SemiBold.otf", "DejaVuSans-Bold.ttf", "Arial Bold.ttf"),
+    "head": ("InterDisplay-Bold.otf", "DejaVuSans-Bold.ttf", "Arial Bold.ttf"),
+    "mono": ("JetBrainsMono-Regular.ttf", "DejaVuSansMono.ttf", "Courier New.ttf"),
+    "monob": ("JetBrainsMono-Bold.ttf", "DejaVuSansMono-Bold.ttf", "Courier New Bold.ttf"),
 }
 
 
@@ -29,14 +29,23 @@ class LayoutError(Exception):
 
 
 @functools.lru_cache(None)
+def locate_font(name):
+    for folder in ("/usr/share/fonts", "~/Library/Fonts", "/Library/Fonts", "/System/Library/Fonts"):
+        path = next(pathlib.Path(folder).expanduser().rglob(name), None)
+        if path is not None:
+            return path
+    return None
+
+
+@functools.lru_cache(None)
 def font(kind, size):
     for name in FONT_FILES[kind]:
-        hits = sorted(pathlib.Path("/usr/share/fonts").rglob(name))
-        if hits:
-            f = ImageFont.truetype(str(hits[0]), size)
+        path = locate_font(name)
+        if path:
+            f = ImageFont.truetype(str(path), size)
             if name.startswith("JetBrains"):
                 # keep code literal: no "->" ligatures
-                f = ImageFont.truetype(str(hits[0]), size, layout_engine=ImageFont.Layout.BASIC)
+                f = ImageFont.truetype(str(path), size, layout_engine=ImageFont.Layout.BASIC)
             return f
     raise SystemExit(f"no font found for {kind}: install one of {FONT_FILES[kind]}")
 

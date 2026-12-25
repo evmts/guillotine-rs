@@ -8,7 +8,6 @@
 import argparse
 import json
 import pathlib
-import shutil
 
 import engineering
 import product
@@ -43,7 +42,7 @@ def main():
         if args.out:
             args.out.mkdir(parents=True, exist_ok=True)
             v.render(args.out / f"{name}.mp4")
-            shutil.copyfile(HERE / "captions" / f"{name}.vtt", args.out / f"{name}.vtt")
+            (args.out / f"{name}.vtt").write_text(v.vtt())
         print(f"{name}: {v.duration:.2f} s, {len(v.cues)} cues, {v.frames} frames")
 
 

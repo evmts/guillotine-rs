@@ -161,7 +161,7 @@ fn dictionary(codes: [&[u8]; 2]) -> (Vec<U256>, Vec<[u8; 4]>) {
             if (0x60..=0x7f).contains(&op) {
                 let end = (pc + usize::from(op - 0x5f)).min(code.len());
                 let constant = U256::from_be_slice(&code[pc..end]);
-                words.extend([constant, constant + U256::from(1)]);
+                words.extend([constant, constant.wrapping_add(U256::from(1))]);
                 words.push(constant.wrapping_sub(U256::from(1)));
                 if op == 0x63 && end - pc == 4 {
                     selectors.push(code[pc..end].try_into().unwrap());
@@ -286,4 +286,13 @@ fn main() {
         writeln!(out, "{reply}").unwrap();
         out.flush().unwrap();
     }
+}
+
+#[test]
+fn push32_dictionary_wraps_at_word_boundaries() {
+    let mut code = vec![0x7f];
+    code.extend([0xff; 32]);
+    let (words, _) = dictionary([&code, &[0x60, 0]]);
+    assert!(words.contains(&U256::ZERO));
+    assert!(words.contains(&(U256::MAX - U256::from(1))));
 }

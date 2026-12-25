@@ -134,19 +134,14 @@ pub const AccessListManager = struct {
         };
     }
 
-    /// Restore from snapshot (for nested call reverts)
-    pub fn restore(self: *AccessListManager, snap: AccessListSnapshot) !void {
-        self.warm_addresses.clearRetainingCapacity();
-        var addr_it = snap.addresses.iterator();
-        while (addr_it.next()) |entry| {
-            try self.warm_addresses.put(entry.key_ptr.*, {});
-        }
-
-        self.warm_storage_slots.clearRetainingCapacity();
-        var slot_it = snap.slots.iterator();
-        while (slot_it.next()) |entry| {
-            _ = try self.warm_storage_slots.put(self.allocator, entry.key_ptr.*, {});
-        }
+    /// Restore from snapshot (for nested call reverts), taking ownership of it.
+    pub fn restore(self: *AccessListManager, snap: AccessListSnapshot) void {
+        self.deinit();
+        self.* = .{
+            .allocator = snap.allocator,
+            .warm_addresses = snap.addresses,
+            .warm_storage_slots = snap.slots,
+        };
     }
 };
 

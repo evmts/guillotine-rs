@@ -43,6 +43,14 @@ def specialise(term, data):
     return z3.simplify(z3.substitute(term, (world.data, array), (world.size, word(len(data)))))
 
 
+def encode_logs(outcome, value):
+    entries = []
+    for topics, data in outcome.logs:
+        names = "+".join(f"{value(t):064x}" for t in topics)
+        entries.append(f"{names}:{bytes(map(value, data)).hex()}")
+    return ",".join(entries) or "-"
+
+
 class Conformance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -53,9 +61,10 @@ class Conformance(unittest.TestCase):
         cls.engine.__exit__()
 
     def check(self, code, item):
-        ok, output, storage, _ = self.engine.run(code, item)
+        ok, output, storage, logs = self.engine.run(code, item)
         got_ok, got, outcome = predict(code, item, self.engine)
         self.assertEqual((ok, output.hex()), (got_ok, got.hex()), f"code {code.hex()} data {item['data'].hex()}")
+        self.assertEqual(logs, encode_logs(outcome, lambda x: concrete(z3.simplify(x))))
         for slot in set(storage) | {concrete(s) for s in outcome.writes}:
             value = concrete(z3.simplify(z3.Select(outcome.storage, word(slot))))
             self.assertEqual(storage.get(slot, 0), value, f"slot {slot:x}")
@@ -96,14 +105,15 @@ class Conformance(unittest.TestCase):
     def test_other_instructions(self):
         ret = RETURN_TOP.hex()
         programs = {
-            "power by constant": "6005355f350a" + ret, "power of two": "5f3560020a" + ret,
-            "environment": "30333418344218431836183818" + ret, "pc and msize": "5b60015f52595801" + ret,
+            "power by constant": "60055f350a" + ret, "power of two": "5f3560020a" + ret,
+            "environment": "30331834184218431836183818" + ret, "pc and msize": "5b60015f52595801" + ret,
             "mstore8": "61abcd601f5360205ff3", "mcopy overlap": "5f355f5260206001600b5e60405ff3",
             "calldatacopy past end": "60406003600537604860 05f3".replace(" ", ""), "codecopy past end": "60406002600039604 05ff3".replace(" ", ""),
             "keccak": "5f355f5260205f20" + ret, "keccak empty": "5f5f20" + ret,
             "storage": "5f35600155600154600254016003556003545f5500", "transient": "600760015d60015c60025c01" + ret,
+            "two ordered logs": "602a5f526001600260205fa25f5fa000",
             "log then revert": "60015f5560205fa060205ffd", "undefined opcode": "60015f550c", "underflow": "01",
-            "bad jump": "600456", "jump into push": "6003565b605b", "taken branch": "5f35600757005b60015f5500",
+            "bad jump": "600456", "jump into push": "6005565b605b", "taken branch": "5f35600657005b60015f5500",
             "return data": "3d" + ret, "return data out of range": "60015f5f3e", "calldata near wrap": "7f" + "ff" * 31 + "f035" + ret,
         }
         for name, text in programs.items():
@@ -115,7 +125,9 @@ class Conformance(unittest.TestCase):
         """For random calls to real contracts, exactly one path applies and it matches the engine."""
         rng = random.Random(4071)
         checked = 0
-        for name, _, old, new in corpus.pairs()[:8]:
+        # Exercise the empty hash term, which has no packed input expression.
+        empty_log = bytes.fromhex("6312345678505f5f205f5fa100")
+        for name, _, old, new in [("empty hash log", True, empty_log, empty_log), *corpus.pairs()[:8]]:
             for code in (old, new):
                 world = World()
                 outcomes = explore(code, world)
@@ -126,7 +138,7 @@ class Conformance(unittest.TestCase):
                     data = rng.choice(selectors) + b"".join(w.to_bytes(32, "big") for w in words)
                     item = call(data, {0: rng.choice([0, 5]), 1: rng.choice([0, 500, symbolic.MASK])},
                                 value=rng.choice([0, 0, 9]))
-                    ok, output, storage, _ = self.engine.run(code, item)
+                    ok, output, storage, logs = self.engine.run(code, item)
                     fixed = [world.size == len(data), world.caller == item["caller"], world.value == item["value"],
                              world.time == item["time"], world.number == item["number"]]
                     fixed += [term == (data[at] if at < len(data) else 0) for at, term in world._bytes.items()]
@@ -141,6 +153,9 @@ class Conformance(unittest.TestCase):
                             break
                         model = solver.model()
                         for term, packed in world.hashes.values():
+                            if packed is None:
+                                solver.add(term == word(int(self.engine.keccak(b""), 16)))
+                                continue
                             known = model.eval(packed, model_completion=True)
                             digest = self.engine.keccak(known.as_long().to_bytes(packed.size() // 8, "big"))
                             solver.add(term.decl()(known) == word(int(digest, 16)))
@@ -148,6 +163,8 @@ class Conformance(unittest.TestCase):
                     for outcome in outcomes:
                         solver.push()
                         terms = [*outcome.conditions, *outcome.output, outcome.storage]
+                        for topics, payload in outcome.logs:
+                            terms.extend(topics + payload)
                         solver.add(*outcome.conditions, *world.definitions(*terms))
                         if solver.check() == z3.sat:
                             active.append((outcome, solver.model()))
@@ -156,6 +173,7 @@ class Conformance(unittest.TestCase):
                     outcome, model = active[0]
                     value = lambda term: model.eval(term, model_completion=True).as_long()
                     self.assertEqual((outcome.ok, bytes(map(value, outcome.output))), (ok, output), f"{name} {data.hex()}")
+                    self.assertEqual(logs, encode_logs(outcome, value), name)
                     for slot in set(storage) | {value(s) for s in outcome.writes}:
                         self.assertEqual(value(z3.Select(outcome.storage, word(slot))), storage.get(slot, 0))
                     checked += 1
@@ -163,11 +181,16 @@ class Conformance(unittest.TestCase):
 
     def test_wrong_semantics_are_caught(self):
         """Negative control: a logical shift in place of SAR must fail conformance."""
+        # Shifting -1 right by one preserves every bit under SAR but
+        # clears the high bit under SHR. Check the control before mutating.
+        code = program(0x1D, 2)
+        item = call((1).to_bytes(32, "big") + bytes([0xff]) * 32)
+        self.check(code, item)
         original = BINARY[0x1D]
         BINARY[0x1D] = BINARY[0x1C]
         try:
             with self.assertRaises(AssertionError):
-                self.test_operators_on_edges()
+                self.check(code, item)
         finally:
             BINARY[0x1D] = original
 
@@ -176,6 +199,11 @@ class Verdicts(unittest.TestCase):
     def setUp(self):
         self.engine = Engine()
         self.addCleanup(self.engine.__exit__)
+
+    def test_logs_only_distinguish_committed_events(self):
+        for tail, expected in [("00", "COUNTEREXAMPLE"), ("5f5ffd", "PROVED")]:
+            left, right = (bytes.fromhex(f"60{topic:02x}5f5fa1" + tail) for topic in (1, 2))
+            self.assertEqual(compare(left, right, self.engine).status, expected)
 
     def test_one_input_in_2_to_256(self):
         plain = bytes.fromhex("5f35" + RETURN_TOP.hex())

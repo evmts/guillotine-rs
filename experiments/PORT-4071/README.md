@@ -22,7 +22,7 @@ Needs Zig 0.17.1, Node, Python 3.11+ with `z3-solver`, and unpacked `solc` npm p
 
 ```sh
 export ZIG=/path/to/zig SOLC_DIR=/path/to/solc-0.9.0 SOLC_OLD_DIR=/path/to/solc-0.8.30
-cargo build --release --manifest-path replay/Cargo.toml
+cargo build --locked --release --manifest-path replay/Cargo.toml
 python3 -m unittest -v test_allinputs      # conformance and negative controls
 python3 bench.py --json results.json       # against dictionary fuzzing
 python3 bench.py --set holdout
@@ -83,5 +83,28 @@ only if, on at least 30 deployed contracts compiled by two solc versions or sett
 One PROVED verdict contradicted by an engine run, or a decided share below 50% after
 external calls and `bytes` arguments are modelled, rejects the approach.
 
-`scripts/check-memory-audit.py` pins every Rust file in the repository, so it reports
-drift until a maintainer reviews `replay/src/main.rs` (no unsafe sites) and lists it.
+The audit includes all three Rust files added by this draft. The conformance
+suite compares ordered log topics and bytes, checks empty-input hashing in
+path selection, and exercises both taken and untaken branches. Block number
+and timestamp are limited to 64-bit inputs in the symbolic model.
+
+## Apple silicon recheck
+
+[The 12 escrow comparisons](holdout-m3-max.json) used the adapter at
+`435cc187`, Rust 1.100, Zig 0.17.1, solc 0.9.0 and Z3 5.5.0 on a busy
+M3 Max. To repeat the bounded run after building the replay executable, use
+
+```sh
+python3 bench.py --set holdout --timeout-ms 1000 --cases 500 --seeds 1 --json results.json
+```
+
+Seven of nine changed pairs had replayed counterexamples. Removing the settled
+flag and swapping the credit keys both produced UNKNOWN. All three equivalent
+pairs were proved within the stated model. None of the ten decisions was wrong.
+The timeout applies to one solver query, so a comparison can take longer.
+One 500-case fuzz seed found no changes. That small sample cannot establish
+the proposed ten-minute fuzzing threshold.
+
+Keep this checker experimental. These tests exercise a synthetic escrow
+contract. The 30 deployed contracts, external calls and dynamic arguments
+needed to assess general adoption remain untested.
