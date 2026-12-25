@@ -38,6 +38,12 @@ The feature-gated tests in `tests/full_backend.rs` cover callback errors and
 panics, parallel execution and state comparisons. Running them requires the
 external v4 library.
 
+## Contract comparison experiment
+
+The replay process and the two video examples use safe Rust. Their EVM and
+database access goes through the existing adapter. The executable receives
+commands over standard input and returns owned text, with no extra FFI.
+
 ## Reviewed Rust files
 
 <!-- reviewed inventory -->
@@ -46,6 +52,9 @@ external v4 library.
 - `benches/transaction.rs` · no sites · `07294d512bf99c341e9f3519f77ef709e6c948670083a91c54ff8a6c6ce6b2bb`
 - `build.rs` · no sites · `57f0e1b99b4848ccea38348e38ae787d9a42e00b5be2afc5e2e85008278e31bf`
 - `examples/full_database.rs` · no sites · `04d627420867751790b981edc36789f4e32c29b6ad6f631bc9c42fd1c542038c`
+- `experiments/PORT-4071/replay/src/main.rs` · no sites · `32b4438b4db6f755de5c581540252a41994b8ea16e9449c30f102e1e64dc260a`
+- `experiments/videos/guillotine-rs/example/counter_call.rs` · no sites · `291cf2dc9b1cd2fbd0a64d6d1c0946c9e0e031197096b7c2c36a7856c9a1527f`
+- `experiments/videos/guillotine-rs/example/trace_request.rs` · no sites · `b639282eacd8ada0d26696fa8791b7137762b2b2ea6b93f9c4f39317e790df81`
 - `src/full/raw.rs` · 17, 19, 39, 41, 42, 44, 46, 48, 52, 61, 85, 87, 88, 94, 107, 109, 110, 127, 135, 180, 182, 184, 186, 188, 220, 222, 224, 225, 234, 236, 244, 252, 256, 258, 259, 260, 261, 262, 263, 264, 266, 267, 268, 271, 272, 273, 275, 277, 278, 282, 283, 284, 288, 289, 290, 293, 295, 296, 297, 299, 300, 301, 304, 305, 306, 307, 309, 311, 312, 313, 314, 317, 318, 319, 320, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 333, 335, 337, 338, 339, 340, 342, 343, 346, 347, 348, 351, 352, 353, 355, 356, 357, 358, 359, 361, 362, 366, 368, 371, 372, 376, 377, 380, 381, 385, 386, 389, 391, 395, 398, 399, 400, 402, 403, 405, 408, 409, 412, 413 · `da7d0353fef516fe95e38cbdf5700f6c504b255e608946ad2e1194303517e20b`
 - `src/full_evm.rs` · 107, 272, 273, 274, 275, 277, 278, 283, 295, 296, 297, 298, 299, 301, 302, 303, 306, 312, 313, 314, 315, 318, 319, 331 · `1aab65d295210f5a78c1f0db9950bf5c4e67aa0b6012ed5f462b6dfe650edfc9`
 - `src/full_ffi.rs` · 24, 38, 137, 174, 177, 187, 190, 195, 200, 206, 214, 217, 219, 220, 223, 225, 229, 233, 245, 250, 252, 253, 256, 258, 265, 274, 278, 287, 293, 298, 299, 303, 306, 308, 309, 310, 321, 323, 324, 325, 326, 332, 333, 339, 340, 346, 348, 349, 350, 351, 359, 360, 362, 363, 371, 375, 376, 380, 381, 385, 386, 390, 393, 395, 396, 401, 402, 436, 447, 449, 453, 454, 458, 460, 461, 470, 472, 479, 482, 483, 489, 490, 495, 500, 509, 518, 520 · `b5234e6149d40094e9bd107467d2b1238a02acb7f38b0b770e9356b61d9f116a`

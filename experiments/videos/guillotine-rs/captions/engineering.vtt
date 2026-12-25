@@ -1,0 +1,85 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:03.708
+A contract running in Zig asks for storage slot 0.
+
+2
+00:00:03.708 --> 00:00:08.000
+The answer is in a Rust database. Let's follow the request.
+
+3
+00:00:08.000 --> 00:00:11.000
+Every call first resets the Zig engine.
+
+4
+00:00:11.000 --> 00:00:16.333
+The adapter reads both accounts, then passes code and context over a C ABI.
+
+5
+00:00:16.333 --> 00:00:19.125
+Then it starts execution.
+
+6
+00:00:19.125 --> 00:00:24.208
+When the contract reads slot 0, Zig calls back into Rust for the value.
+
+7
+00:00:24.208 --> 00:00:28.500
+Afterwards the adapter turns changed slots into REVM state.
+
+8
+00:00:28.500 --> 00:00:31.292
+Zig checks its own map first.
+
+9
+00:00:31.292 --> 00:00:35.917
+On a miss, it encodes the slot as 32 bytes and calls the loader.
+
+10
+00:00:35.917 --> 00:00:39.625
+It keeps the value, so the next read stays in Zig.
+
+11
+00:00:39.625 --> 00:00:44.917
+The loader is a Rust function. It writes the value back through a pointer.
+
+12
+00:00:44.917 --> 00:00:49.417
+A database error is saved, and returned after execution stops.
+
+13
+00:00:49.417 --> 00:00:53.083
+The callbacks live only as long as the execution.
+
+14
+00:00:53.083 --> 00:00:57.792
+We recorded one counter call. It starts with three account reads.
+
+15
+00:00:57.792 --> 00:01:01.333
+Then comes one storage read, from the contract.
+
+16
+00:01:01.333 --> 00:01:05.000
+Two more lookups build the reported state change.
+
+17
+00:01:05.000 --> 00:01:09.875
+The database holds 256 slots. Reading four of them makes four calls.
+
+18
+00:01:09.875 --> 00:01:14.042
+Cost follows what the contract reads, not what it stores.
+
+19
+00:01:14.042 --> 00:01:18.458
+A tiny call took 71.5 microseconds here, against 0.8 in REVM.
+
+20
+00:01:18.458 --> 00:01:23.750
+An empty contract took 69.9, so nearly all of that is fixed cost per call.
+
+21
+00:01:23.750 --> 00:01:29.625
+This is one run of very small calls. It does not show how longer contracts compare.
