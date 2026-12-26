@@ -18,7 +18,7 @@ The hashes catch edits even when a macro obscures a site.
 | native_keccak.rs | [TEST] impossible_lengths_leave_output_untouched and null/short tests cover rejection. [FV] batch.smt2 bounds 64-bit array offsets. [ARG] C supplies aligned readable arrays, valid input spans and writable 32-byte destinations disjoint from pointer tables. |
 | vendor/primitives/ffi/bn254_wrapper.rs | [ARG] Callers must provide live point encodings of the documented group widths, complete pairing tuples and separate writable result buffers. Field validation cannot establish pointer validity. |
 | tests/frame_rollback.rs and tests/nested_frames.rs | [TEST] Safe Rust compares receipt data and storage against REVM. Vendored Zig checkpoints hold their maps and account journal in the transaction arena. Reverting restores the saved maps by ownership transfer. Successful frames retain their changes and the arena releases the snapshots on reset. |
-| tests/e2e.rs and tests/minimal_test.rs | [TEST] Fixtures keep their byte arrays alive across synchronous calls. Direct handles must be destroyed after the last read. |
+| tests/e2e.rs and tests/minimal_test.rs | [TEST] Fixtures keep their byte arrays alive across synchronous calls. The async protocol fixture uses a C-layout request with inline storage matching `root_c.zig`. It retains the request across commit acknowledgement and drops the owned handle after the last read. |
 | tests/fuzz_ffi.rs | [FUZZ] fuzz_raw_ffi_boundary_safety uses allocated buffers for non-null requests. Invalid lengths must be rejected before any dereference. |
 
 ## Optional full Guillotine backend
@@ -57,7 +57,7 @@ external v4 library.
 - `src/guillotine_mini/types.rs` · no sites · `ad90e0aadfc886c572176378b3d0f894227490741065112108cf3cc7938f873a`
 - `src/lib.rs` · no sites · `a9e898d3993f67e3f8826257a949c43d1d55e2a8d747c8d2f8d2602b5fb75db9`
 - `src/native_keccak.rs` · 12, 13, 15, 28, 31, 36, 37, 38, 39, 54, 70, 84, 86, 90, 108, 110, 114, 118, 127, 134, 149, 151, 154, 165, 167 · `ca33aa06e2c3506e86ca55059f305c2e6208aee0d0d2bb6e60ced2ad1d1c2c34`
-- `tests/e2e.rs` · 925, 933, 939, 942, 943 · `f150f79eebf1a05fb1985f6acccf93b025f69ac7828d57e55fdc60b639869cf4`
+- `tests/e2e.rs` · 925, 933, 939, 942, 943, 1088, 1089, 1090, 1092, 1094, 1096, 1100, 1101, 1104, 1112, 1135, 1142, 1148, 1149, 1150, 1151, 1161, 1171 · `e7c42395c36e462c5f2d267c4915bac9d62290f8e40aea9e093666286315f184`
 - `tests/frame_rollback.rs` · no sites · `655229f3a25699e4dfc2d56a2577610b96376abbd9e88629d126c4c1433ab528`
 - `tests/full_backend.rs` · no sites · `dbdf6d068c494c3fd02cfe04be3f89d5f43d74e6b6b690ba3a53610aa8aac8f2`
 - `tests/fuzz_ffi.rs` · 428, 507, 508, 513, 514, 524, 525, 537, 538, 539, 549, 560, 561, 570, 576, 580, 581, 582, 592, 605, 607, 609, 620, 621, 622 · `aa692436461eb231dffa5f359edde959f5c70dce99e3923634afa1a43d96a903`

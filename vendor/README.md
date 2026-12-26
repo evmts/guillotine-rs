@@ -11,7 +11,8 @@
   writes and execution status, load absent storage slots
   through `evm_set_storage_loader`, load call targets without native code
   state through `evm_set_account_loader`, restore failed nested frames through
-  one checkpoint, preserve the caller's value under `DELEGATECALL`, and load
+  one checkpoint, retain the final async frame through result extraction,
+  preserve the caller's value under `DELEGATECALL`, and load
   creation targets before checking their nonce, code and balance. Both creation
   paths share the same address encoder. The handlers use saturating memory-range /
   gas-addition arithmetic in system/memory/context opcode handlers so oversized

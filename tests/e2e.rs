@@ -1070,3 +1070,139 @@ fn zero_address_is_warm_for_sender_or_destination_in_berlin() {
         [(FIRST_SENDER, vec![0; 32], 18 + 100)],
     );
 }
+
+// Exercise the native start/continue protocol without extending the Rust adapter API.
+mod async_frames {
+    use guillotine_rs::guillotine_mini::ffi::{self, EvmHandle};
+
+    // AsyncRequest in vendor/guillotine-mini/root_c.zig.
+    #[repr(C)]
+    struct Request {
+        kind: u8,
+        address: [u8; 20],
+        slot: [u8; 32],
+        json_len: u32,
+        json_data: [u8; 16_384],
+    }
+
+    unsafe extern "C" {
+        fn evm_call_ffi(handle: *mut EvmHandle, out: *mut Request) -> bool;
+        fn evm_enable_storage_injector(handle: *mut EvmHandle) -> bool;
+        fn evm_continue_ffi(
+            handle: *mut EvmHandle,
+            kind: u8,
+            data: *const u8,
+            len: usize,
+            out: *mut Request,
+        ) -> bool;
+    }
+
+    struct Instance(*mut EvmHandle);
+    impl Drop for Instance {
+        fn drop(&mut self) {
+            // SAFETY: this instance owns the only handle, and execution has ended.
+            unsafe { ffi::evm_destroy(self.0) }
+        }
+    }
+
+    fn check_completion(inject: bool, exit: u8) {
+        const COMMIT: u8 = 5;
+        let spec = b"Cancun";
+        // SAFETY: the fork name lives for the entire call.
+        let handle = unsafe { ffi::evm_create(spec.as_ptr(), spec.len(), 0) };
+        assert!(!handle.is_null());
+        let _instance = Instance(handle);
+        // ORIGIN, MSTORE(0), RETURN or REVERT with one word.
+        let word_program = [0x32, 0x60, 0, 0x52, 0x60, 32, 0x60, 0, exit];
+        let (program, len, gas): (&[u8], usize, i64) = match exit {
+            0 => (&[0], 0, 0), // STOP produces no output and spends no gas.
+            _ => (&word_program, 32, 17),
+        };
+        for sender in [0x11, 0xaa, 0] {
+            let mut request = Request {
+                kind: u8::MAX,
+                address: [0; 20],
+                slot: [0; 32],
+                json_len: 0,
+                json_data: [0; 16_384],
+            };
+            let from = [sender; 20];
+            let to = [0x55; 20];
+            let value = [0; 32];
+            let mut output = [0; 32];
+            // SAFETY: the owned handle is live, inputs have the ABI widths, and both
+            // output buffers remain allocated until the last synchronous FFI call returns.
+            unsafe {
+                ffi::evm_reset(handle);
+                if inject {
+                    assert!(evm_enable_storage_injector(handle));
+                }
+                assert!(ffi::evm_set_bytecode(
+                    handle,
+                    program.as_ptr(),
+                    program.len()
+                ));
+                assert!(ffi::evm_set_execution_context(
+                    handle,
+                    100_000,
+                    from.as_ptr(),
+                    to.as_ptr(),
+                    value.as_ptr(),
+                    [].as_ptr(),
+                    0,
+                ));
+                assert!(evm_call_ffi(handle, &mut request));
+                if inject {
+                    assert_eq!(request.kind, COMMIT);
+                    assert!(!ffi::evm_has_result(handle));
+                    assert!(evm_continue_ffi(
+                        handle,
+                        COMMIT,
+                        [].as_ptr(),
+                        0,
+                        &mut request
+                    ));
+                }
+                assert_eq!(request.kind, 0);
+                assert!(ffi::evm_has_result(handle));
+                assert_eq!(ffi::evm_is_success(handle), exit != 0xfd);
+                assert_eq!(ffi::evm_get_output_len(handle), len);
+                assert_eq!(
+                    ffi::evm_get_output(handle, output.as_mut_ptr(), output.len()),
+                    len
+                );
+                assert_eq!(ffi::evm_get_gas_used(handle), gas);
+                assert_eq!(ffi::evm_get_gas_remaining(handle), 100_000 - gas);
+            }
+            let mut expected = [0; 32];
+            expected[12..].copy_from_slice(&from);
+            assert_eq!(output[..len], expected[..len]);
+        }
+    }
+
+    #[test]
+    fn stop_preserves_all_remaining_gas() {
+        check_completion(false, 0);
+        check_completion(true, 0);
+    }
+
+    #[test]
+    fn immediate_return() {
+        check_completion(false, 0xf3);
+    }
+
+    #[test]
+    fn immediate_revert() {
+        check_completion(false, 0xfd);
+    }
+
+    #[test]
+    fn return_after_commit() {
+        check_completion(true, 0xf3);
+    }
+
+    #[test]
+    fn revert_after_commit() {
+        check_completion(true, 0xfd);
+    }
+}

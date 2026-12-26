@@ -922,21 +922,21 @@ pub fn Evm(comptime config: EvmConfig) type {
                     return err;
                 };
 
-                // Frame completed successfully
-                // Check if this is the last frame AND we have storage injector
-                if (self.frames.items.len == 1 and self.storage.storage_injector != null) {
+                // Finalization reads status, output and remaining gas from the last
+                // frame and pops it. A storage injector needs that same frame until
+                // the caller acknowledges the commit.
+                if (self.frames.items.len == 1) {
+                    if (self.storage.storage_injector == null) return try self.finalizeAndReturnResult();
                     log.debug("executeUntilYieldOrComplete: Last frame, dumping changes", .{});
-                    // Don't pop yet - need to dump changes first
                     const changes_json = try self.dumpStateChanges();
                     log.debug("executeUntilYieldOrComplete: changes_json.len = {}", .{changes_json.len});
                     return .{ .ready_to_commit = .{ .changes_json = changes_json } };
                 }
 
-                // Pop frame (safe - not returning early)
+                // Only completed inner frames reach this point.
                 _ = self.frames.pop();
             }
 
-            // All frames complete, no storage injector
             return try self.finalizeAndReturnResult();
         }
 
