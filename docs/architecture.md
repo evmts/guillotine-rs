@@ -87,6 +87,20 @@ A single `GuillotineMiniEvm` handle can execute arbitrarily many sequential tran
 
 Consequently, `evm_reset` is idempotent and enforces non-interference: two handles sharing a hardfork enter bit-identical clean states after `evm_reset` regardless of prior storage writes, warm access lists, blob hashes, reverts, or logs. This invariant is formally proved in [`formal/GuillotineRsFormal.lean`](../formal/GuillotineRsFormal.lean) and regression-tested in [`tests/e2e.rs`](../tests/e2e.rs) and [`tests/fuzz_ffi.rs`](../tests/fuzz_ffi.rs).
 
+### Fork-specific execution
+
+For the mini adapter, the CALL family charges a flat 40 gas before Tangerine
+Whistle and 700 until Berlin introduces warm and cold account access. SLOAD
+costs 50, then 200 at Tangerine Whistle and 800 at Istanbul. EXP charges 10
+per significant exponent byte before Spurious Dragon and 50 thereafter.
+Restoring a storage slot refunds the original write charge minus a read,
+including the Berlin adjustment to the nonzero reset cost. The adapter exposes
+the refund counter before transaction settlement.
+
+Osaka enables CLZ (0x1e) at five gas. The all-zero word produces 256.
+The package consumer compares all 257 counts and the legacy gas examples
+against REVM.
+
 ## 4. EIP-2930 Access Lists & EIP-4844 Blob Hashes Wiring
 
 ### EIP-2930 Access Lists

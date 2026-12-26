@@ -22,11 +22,14 @@
   gas-addition arithmetic in system/memory/context opcode handlers so oversized
   `u256` offsets return `OutOfGas` instead of panicking under `ReleaseSafe`. The
   in-place initialization follows the maintained upstream implementation.
+  The adapter enables CLZ from Osaka, selects legacy CALL, SLOAD and EXP
+  costs by fork, and accounts for the Istanbul and Berlin storage refunds.
 - `primitives/` contains the Zig primitives, crypto and precompile modules and
   the curve wrappers from [Voltaire
   9fedbe3](https://github.com/evmts/voltaire/tree/9fedbe3e45e098fd0d9f47d3c336e9b2a4c5f402).
   The Keccak C ABI implementation lives in `src/native_keccak.rs`. The SSTORE
-  gas function charges the EIP-2929 reset cost of 2,900 from Berlin onward. The KZG
+  gas function charges 800 for unchanged and dirty writes on Istanbul and
+  the EIP-2929 reset cost of 2,900 from Berlin onward. The KZG
   precompile verifies the SHA-256 versioned hash and initializes the trusted
   setup on first use.
 - `c-kzg/` contains the Zig bindings and trusted setup from the same Voltaire

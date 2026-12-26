@@ -13,7 +13,6 @@ use revm::{
 };
 
 fn run_binary_opcode(opcode: u8, top: [u8; 32], second: [u8; 32]) -> Vec<u8> {
-    let address = address!("1000000000000000000000000000000000000000");
     // Stack is LIFO: push `second` first, then `top`, so `top` is pop[0] and `second` is pop[1].
     let mut code = Vec::with_capacity(74);
     code.push(0x7f);
@@ -22,13 +21,18 @@ fn run_binary_opcode(opcode: u8, top: [u8; 32], second: [u8; 32]) -> Vec<u8> {
     code.extend_from_slice(&top);
     code.extend_from_slice(&[opcode, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]);
 
+    run_word_program(SpecId::CANCUN, code)
+}
+
+fn run_word_program(spec: SpecId, code: Vec<u8>) -> Vec<u8> {
+    let address = address!("1000000000000000000000000000000000000000");
     let mut db = InMemoryDB::default();
     db.insert_account_info(
         address,
         AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from(code))),
     );
     let ctx = Context::mainnet()
-        .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+        .modify_cfg_chained(|cfg| cfg.spec = spec)
         .modify_block_chained(|b| b.basefee = 0)
         .with_db(db.clone());
     let tx = TxEnv::builder()
@@ -37,7 +41,7 @@ fn run_binary_opcode(opcode: u8, top: [u8; 32], second: [u8; 32]) -> Vec<u8> {
         .build()
         .unwrap();
     let reference = Context::mainnet()
-        .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+        .modify_cfg_chained(|cfg| cfg.spec = spec)
         .modify_block_chained(|b| b.basefee = 0)
         .with_db(db)
         .build_mainnet()
@@ -56,6 +60,19 @@ fn run_binary_opcode(opcode: u8, top: [u8; 32], second: [u8; 32]) -> Vec<u8> {
 }
 
 proptest! {
+    #[test]
+    fn clz_ignores_all_bits_below_the_first_one(
+        bytes in any::<[u8;32]>(), zeros in 0usize..=256
+    ) {
+        // Set the high bit before shifting so every leading count is reachable.
+        let value = (U256::from_be_bytes(bytes) | (U256::from(1) << 255usize)) >> zeros;
+        let mut code = vec![0x7f];
+        code.extend_from_slice(&value.to_be_bytes::<32>());
+        code.extend_from_slice(&[0x1e, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]);
+        let actual = run_word_program(SpecId::OSAKA, code);
+        prop_assert_eq!(U256::from_be_slice(&actual), U256::from(zeros));
+    }
+
     #[test]
     fn blockhash_matches_revm_and_the_history_window(
         current in 257..=u64::MAX,

@@ -97,15 +97,13 @@ pub fn Handlers(FrameType: type) type {
 
                     // Case 3: Restoring to original value
                     if (original_value == value) {
-                        if (original_value == 0) {
-                            // Slot was originally empty and was SET earlier (cost 20000)
-                            // Now restored to 0, refund the difference: 20000 - 100 = 19900
-                            evm.add_refund(20000 - 100); // GAS_STORAGE_SET - GAS_SLOAD
-                        } else {
-                            // Slot was originally non-empty and was UPDATED earlier (cost 5000)
-                            // Now restored to original, refund: 5000 - 100 = 4900
-                            evm.add_refund(5000 - 100); // GAS_STORAGE_UPDATE - GAS_SLOAD
-                        }
+                        // EIP-2200 refunds the original write cost less one read.
+                        // Berlin reduced both the warm read and nonzero reset costs.
+                        const berlin = evm.hardfork.isAtLeast(.BERLIN);
+                        const read = if (berlin) GasConstants.WarmStorageReadCost else GasConstants.IstanbulSloadGas;
+                        const reset = GasConstants.SstoreResetGas - (if (berlin) GasConstants.ColdSloadCost else 0);
+                        const write = if (original_value == 0) GasConstants.SstoreSetGas else reset;
+                        evm.add_refund(write - read);
                     }
                 }
             } else if (evm.hardfork.isAtLeast(.LONDON)) {

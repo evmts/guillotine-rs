@@ -754,4 +754,29 @@ theorem blockhash_u64_sound (r : Nat) (c : UInt64)
   unfold BlockhashAllowed at h
   exact Nat.mod_eq_of_lt (show r < 2 ^ 64 by omega)
 
+/-- Model a word as bits in most-significant-first order. -/
+def leadingZeroBits : List Bool → Nat
+  | [] => 0
+  | true :: _ => 0
+  | false :: xs => leadingZeroBits xs + 1
+
+theorem clz_bounded (xs : List Bool) :
+    leadingZeroBits xs ≤ xs.length := by
+  induction xs with
+  | nil => simp [leadingZeroBits]
+  | cons x xs ih =>
+    cases x <;> simp [leadingZeroBits] <;> omega
+
+/-- The first set bit fixes the count independently of all lower bits. -/
+theorem clz_first_set (n : Nat) (tail : List Bool) :
+    leadingZeroBits (List.replicate n false ++ true :: tail) = n := by
+  induction n with
+  | zero => simp [leadingZeroBits]
+  | succ n ih => simp [List.replicate_succ, leadingZeroBits, ih]
+
+theorem clz_zero_bits (n : Nat) : leadingZeroBits (List.replicate n false) = n := by
+  induction n with
+  | zero => simp [leadingZeroBits]
+  | succ n ih => simp [List.replicate_succ, leadingZeroBits, ih]
+
 end GuillotineRsFormal

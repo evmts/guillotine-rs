@@ -1438,3 +1438,167 @@ fn blockhash_distinguishes_database_errors_from_out_of_window_zero() {
         );
     }
 }
+
+/// (fork, SLOAD gas, EXP gas per exponent byte)
+const LEGACY_GAS: [(SpecId, u64, u64); 7] = [
+    (SpecId::FRONTIER, 50, 10),
+    (SpecId::HOMESTEAD, 50, 10),
+    (SpecId::TANGERINE, 200, 10),
+    (SpecId::SPURIOUS_DRAGON, 200, 50),
+    (SpecId::BYZANTIUM, 200, 50),
+    (SpecId::PETERSBURG, 200, 50),
+    (SpecId::ISTANBUL, 800, 50),
+];
+
+#[test]
+fn fork_gas_sload_tracks_the_tangerine_and_istanbul_changes() {
+    for (spec, sload, _) in LEGACY_GAS {
+        // PUSH1 0, SLOAD, STOP
+        assert_sender_calls_match_revm(
+            spec,
+            CONTRACT,
+            &[0x60, 0, 0x54, 0],
+            [(FIRST_SENDER, vec![], 3 + sload)],
+        );
+    }
+}
+
+#[test]
+fn fork_gas_exp_tracks_the_spurious_dragon_change() {
+    for (spec, _, per_byte) in LEGACY_GAS {
+        for (hi, lo, bytes) in [(0, 0, 0), (0, 1, 1), (0, 255, 1), (1, 0, 2)] {
+            // Two pushes cost 6. EXP costs 10 plus a charge for significant bytes.
+            let code = [0x61, hi, lo, 0x60, 2, 0x0a, 0];
+            assert_sender_calls_match_revm(
+                spec,
+                CONTRACT,
+                &code,
+                [(FIRST_SENDER, vec![], 16 + per_byte * bytes)],
+            );
+        }
+    }
+}
+
+#[test]
+fn osaka_clz_covers_every_output_and_five_gas_cost() {
+    for zeros in 0..=256usize {
+        let dense = U256::MAX >> zeros;
+        let sparse = (U256::from(1) << 255usize) >> zeros;
+        for value in [dense, sparse] {
+            // PUSH32, CLZ, PUSH0, MSTORE, PUSH1 32, PUSH0, RETURN.
+            let mut code = vec![0x7f];
+            code.extend_from_slice(&value.to_be_bytes::<32>());
+            code.extend_from_slice(&[0x1e, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]);
+            let output = U256::from(zeros).to_be_bytes::<32>().to_vec();
+            let gas = 3 + 5 + 2 + 6 + 3 + 2;
+            assert_sender_calls_match_revm(
+                SpecId::OSAKA,
+                CONTRACT,
+                &code,
+                [(FIRST_SENDER, output, gas)],
+            );
+        }
+    }
+}
+
+#[test]
+fn clz_is_unavailable_before_osaka() {
+    use revm::{ExecuteEvm, MainBuilder};
+    let mut db = InMemoryDB::default();
+    let code = Bytecode::new_raw(Bytes::from_static(&[0x60, 1, 0x1e, 0x00]));
+    db.insert_account_info(CONTRACT, AccountInfo::default().with_code(code));
+    let ctx = || {
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::PRAGUE)
+            .modify_block_chained(|b| b.basefee = 0)
+            .with_db(db.clone())
+    };
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+    let reference = ctx().build_mainnet().transact(tx.clone()).unwrap().result;
+    let actual = GuillotineMiniEvm::try_new(ctx())
+        .unwrap()
+        .transact(tx)
+        .unwrap()
+        .result;
+    assert!(reference.is_halt());
+    assert!(!actual.is_success());
+}
+
+/// Compare execution cost and the refund before settlement. These short examples
+/// stay below the pre-London refund cap when intrinsic gas is included.
+fn check_legacy_storage(spec: SpecId, initial: u8, writes: &[u8], cost: u64, refund: u64) {
+    use revm::{context::result::ExecutionResult, ExecuteEvm, MainBuilder};
+    let mut db = InMemoryDB::default();
+    let code: Vec<u8> = writes
+        .iter()
+        .flat_map(|&value| [0x60, value, 0x60, 0, 0x55])
+        .chain([0])
+        .collect();
+    db.insert_account_info(
+        CONTRACT,
+        AccountInfo::default().with_code(Bytecode::new_raw(code.into())),
+    );
+    db.insert_account_storage(CONTRACT, U256::ZERO, U256::from(initial))
+        .unwrap();
+    let ctx = || {
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = spec)
+            .modify_block_chained(|b| b.basefee = 0)
+            .with_db(db.clone())
+    };
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+    let reference = ctx().build_mainnet().transact(tx.clone()).unwrap().result;
+    let actual = GuillotineMiniEvm::try_new(ctx())
+        .unwrap()
+        .transact(tx)
+        .unwrap()
+        .result;
+    let total = cost + 6 * writes.len() as u64;
+    for (engine, result, gas) in [
+        ("REVM", reference, total + 21_000 - refund),
+        ("mini", actual, total),
+    ] {
+        let ExecutionResult::Success {
+            gas_used,
+            gas_refunded,
+            ..
+        } = result
+        else {
+            panic!("{engine} {spec:?}: {result:?}")
+        };
+        assert_eq!(
+            (gas_used, gas_refunded),
+            (gas, refund),
+            "{engine} {spec:?} {initial} -> {writes:?}"
+        );
+    }
+}
+
+#[test]
+fn fork_gas_istanbul_sstore_unchanged_and_dirty() {
+    for initial in [0, 1] {
+        check_legacy_storage(SpecId::ISTANBUL, initial, &[initial], 800, 0);
+    }
+    check_legacy_storage(SpecId::ISTANBUL, 0, &[1, 2], 20_800, 0);
+    check_legacy_storage(SpecId::ISTANBUL, 1, &[2, 3], 5_800, 0);
+}
+
+#[test]
+fn fork_gas_istanbul_restore() {
+    check_legacy_storage(SpecId::ISTANBUL, 1, &[0, 1], 5_800, 4_200);
+    check_legacy_storage(SpecId::ISTANBUL, 0, &[1, 0], 20_800, 19_200);
+}
+
+#[test]
+fn fork_gas_berlin_restore() {
+    check_legacy_storage(SpecId::BERLIN, 1, &[0, 1], 5_100, 2_800);
+    check_legacy_storage(SpecId::BERLIN, 0, &[1, 0], 22_200, 19_900);
+}

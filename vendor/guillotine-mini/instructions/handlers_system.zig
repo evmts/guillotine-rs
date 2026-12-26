@@ -12,6 +12,13 @@ pub fn Handlers(FrameType: type) type {
     const CallParams = FrameType.EvmType.CallParams;
 
     return struct {
+        /// EIP-150 raised the flat call cost. From Berlin on the access
+        /// list manager charges the full warm or cold account access cost.
+        fn flatCallCost(fork: primitives.Hardfork) u64 {
+            if (fork.isAtLeast(.BERLIN)) return 0;
+            return if (fork.isBefore(.TANGERINE_WHISTLE)) GasConstants.CallGas else 700;
+        }
+
         /// Helper functions
         inline fn wordCount(bytes: u64) u64 {
             return (bytes + 31) / 32;
@@ -141,15 +148,7 @@ pub fn Handlers(FrameType: type) type {
 
             const evm = frame.getEvm();
 
-            // Gas cost calculation based on hardfork
-            var gas_cost: u64 = 0;
-
-            // EIP-2929 (Berlin+): Use warm/cold access costs instead of flat base cost
-            // EIP-150 (Tangerine Whistle): Changed base cost from 40 to 700
-            // Pre-Tangerine Whistle: Use 40 gas base cost
-            if (evm.hardfork.isBefore(.BERLIN)) {
-                gas_cost = if (evm.hardfork.isBefore(.TANGERINE_WHISTLE)) 40 else GasConstants.CallGas;
-            }
+            var gas_cost = flatCallCost(evm.hardfork);
 
             if (value_arg > 0) {
                 gas_cost += GasConstants.CallValueTransferGas;
@@ -316,15 +315,7 @@ pub fn Handlers(FrameType: type) type {
 
             const evm = frame.getEvm();
 
-            // Gas cost calculation based on hardfork
-            var gas_cost: u64 = 0;
-
-            // EIP-2929 (Berlin+): Use warm/cold access costs instead of flat base cost
-            // EIP-150 (Tangerine Whistle): Changed base cost from 40 to 700
-            // Pre-Tangerine Whistle: Use 40 gas base cost
-            if (evm.hardfork.isBefore(.BERLIN)) {
-                gas_cost = if (evm.hardfork.isBefore(.TANGERINE_WHISTLE)) 40 else GasConstants.CallGas;
-            }
+            var gas_cost = flatCallCost(evm.hardfork);
 
             if (value_arg > 0) {
                 gas_cost += GasConstants.CallValueTransferGas;
@@ -458,15 +449,7 @@ pub fn Handlers(FrameType: type) type {
             }
             const call_address = Address{ .bytes = addr_bytes };
 
-            // Gas cost calculation based on hardfork
-            var gas_cost: u64 = 0;
-
-            // EIP-2929 (Berlin+): Use warm/cold access costs instead of flat base cost
-            // EIP-150 (Tangerine Whistle): Changed base cost from 40 to 700
-            // Pre-Tangerine Whistle: Use 40 gas base cost
-            if (evm.hardfork.isBefore(.BERLIN)) {
-                gas_cost = if (evm.hardfork.isBefore(.TANGERINE_WHISTLE)) 40 else GasConstants.CallGas;
-            }
+            var gas_cost = flatCallCost(evm.hardfork);
 
             // EIP-2929 (Berlin+): access target account (warm/cold)
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+
@@ -590,15 +573,7 @@ pub fn Handlers(FrameType: type) type {
             }
             const call_address = Address{ .bytes = addr_bytes };
 
-            // Gas cost calculation based on hardfork
-            var call_gas_cost: u64 = 0;
-
-            // EIP-2929 (Berlin+): Use warm/cold access costs instead of flat base cost
-            // EIP-150 (Tangerine Whistle): Changed base cost from 40 to 700
-            // Pre-Tangerine Whistle: Use 40 gas base cost
-            if (evm.hardfork.isBefore(.BERLIN)) {
-                call_gas_cost = if (evm.hardfork.isBefore(.TANGERINE_WHISTLE)) 40 else GasConstants.CallGas;
-            }
+            var call_gas_cost = flatCallCost(evm.hardfork);
 
             // EIP-2929 (Berlin+): access target account (warm/cold)
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+

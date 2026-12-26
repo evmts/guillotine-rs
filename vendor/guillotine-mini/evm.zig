@@ -263,12 +263,9 @@ pub fn Evm(comptime config: EvmConfig) type {
         pub fn accessStorageSlot(self: *Self, contract_address: primitives.Address, slot: u256) !u64 {
             if (self.hardfork.isBefore(.BERLIN)) {
                 @branchHint(.cold);
-                // EIP-1884 (Istanbul): SLOAD increased from 200 to 800 gas
-                if (self.hardfork.isAtLeast(.ISTANBUL)) {
-                    return 800;
-                } else {
-                    return 200;
-                }
+                // EIP-150 and EIP-1884 raised the flat SLOAD cost.
+                if (self.hardfork.isBefore(.TANGERINE_WHISTLE)) return 50;
+                return if (self.hardfork.isBefore(.ISTANBUL)) 200 else GasConstants.IstanbulSloadGas;
             }
 
             return try self.access_list_manager.accessStorageSlot(contract_address, slot);

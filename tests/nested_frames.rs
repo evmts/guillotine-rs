@@ -1256,3 +1256,60 @@ fn nested_blockhash_handles_the_first_257_blocks() {
     );
     check_nested_blockhash(257, &[(word(0), false), (word(1), true), (word(256), true)]);
 }
+
+#[test]
+fn pre_berlin_call_access_costs() {
+    const SUB: u8 = 0x03;
+    const POST_CALL_GAS: u64 = 2;
+    const GAS: u8 = 0x5a;
+    const PUSH1: u8 = 0x60;
+    const SWAP1: u8 = 0x90;
+
+    // `Asm::push(0)` emits PUSH0, so spell zero as PUSH1 0x00.
+    let zero = |asm: Asm| asm.op(PUSH1).op(0);
+    let child = Asm::default().op(STOP);
+
+    // (opcode, name, operand count, first fork that has the opcode)
+    let ops = [
+        (CALL, "CALL", 7, SpecId::FRONTIER),
+        (CALLCODE, "CALLCODE", 7, SpecId::FRONTIER),
+        (DELEGATECALL, "DELEGATECALL", 6, SpecId::HOMESTEAD),
+        (STATICCALL, "STATICCALL", 6, SpecId::BYZANTIUM),
+    ];
+    // EIP-150 (Tangerine Whistle) raised the base cost from 40 to 700.
+    let forks = [
+        (SpecId::FRONTIER, 40),
+        (SpecId::HOMESTEAD, 40),
+        (SpecId::TANGERINE, 700),
+        (SpecId::SPURIOUS_DRAGON, 700),
+        (SpecId::BYZANTIUM, 700),
+        (SpecId::PETERSBURG, 700),
+        (SpecId::ISTANBUL, 700),
+    ];
+
+    for (op, name, operands, introduced) in ops {
+        // Zero-filled ranges and value, then address, gas, and the call.
+        let asm = (0..operands - 2).fold(Asm::default().op(GAS), |asm, _| zero(asm));
+        let asm = asm
+            .push(address_word(CHILD))
+            .push(word(CHILD_GAS))
+            .op(op)
+            .op(GAS)
+            .op(SWAP1)
+            .save(1) // success flag
+            .op(SWAP1)
+            .op(SUB); // gas before - gas after
+        let parent = zero(zero(asm).op(MSTORE).push(word(64))).op(RETURN);
+
+        for (spec, access) in forks {
+            if spec < introduced {
+                continue;
+            }
+            let label = format!("{name} at {spec:?}");
+            let db = database(&[(PARENT, 0, &parent), (CHILD, 0, &child)]);
+            let outcome = run_at(spec, &label, db, 0);
+            let expected = 3 * operands + access + POST_CALL_GAS;
+            assert_eq!(outcome.words, [word(expected), word(1)], "{label}");
+        }
+    }
+}

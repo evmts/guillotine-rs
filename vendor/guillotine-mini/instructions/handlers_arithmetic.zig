@@ -140,9 +140,9 @@ pub fn Handlers(FrameType: type) type {
                 }
                 break :blk len;
             };
-            // EIP-160: GAS_EXPONENTIATION_PER_BYTE = 50 (missing from primitives lib)
-            const EXP_BYTE_COST: u64 = 50;
-            const dynamic_gas = EXP_BYTE_COST * byte_len;
+            // EIP-160 raised the per-byte charge at Spurious Dragon.
+            const per_byte: u64 = if (frame.getEvm().hardfork.isBefore(.SPURIOUS_DRAGON)) 10 else 50;
+            const dynamic_gas = per_byte * byte_len;
             try frame.consumeGas(GasConstants.GasSlowStep + dynamic_gas);
 
             // Compute result (wrapping on overflow)

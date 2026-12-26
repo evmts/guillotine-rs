@@ -67,6 +67,9 @@ pub const Keccak256WordGas: u64 = 6;
 /// After EIP-2929, warm access is significantly cheaper than cold
 pub const SloadGas: u64 = 100;
 
+/// EIP-1884 SLOAD and EIP-2200 unchanged or dirty write cost before Berlin.
+pub const IstanbulSloadGas: u64 = 800;
+
 /// Gas cost for first-time (cold) SLOAD access in a transaction
 /// EIP-2929: Prevents underpriced state access attacks
 pub const ColdSloadCost: u64 = 2100;
@@ -1340,7 +1343,7 @@ pub fn sstoreGasCostWithHardfork(
         // Istanbul rules
         if (original == current and current == new) {
             // No change
-            gas += if (is_berlin_or_later) WarmStorageReadCost else 200;
+            gas += if (is_berlin_or_later) WarmStorageReadCost else IstanbulSloadGas;
         } else if (original == current and current != new) {
             // First modification in transaction
             if (original == 0) {
@@ -1353,7 +1356,7 @@ pub fn sstoreGasCostWithHardfork(
             }
         } else {
             // Subsequent modification
-            gas += if (is_berlin_or_later) WarmStorageReadCost else 200;
+            gas += if (is_berlin_or_later) WarmStorageReadCost else IstanbulSloadGas;
         }
     } else {
         // Pre-Istanbul simple rules
@@ -1401,9 +1404,9 @@ test "hardfork gas calculation functions" {
     const pre_istanbul_sstore = sstoreGasCostWithHardfork(0, 0, 42, false, false, false);
     try testing.expectEqual(@as(u64, 20000), pre_istanbul_sstore);
 
-    // Post-Istanbul with warm access
-    const post_istanbul_warm = sstoreGasCostWithHardfork(42, 42, 42, false, false, true);
-    try testing.expectEqual(@as(u64, 200), post_istanbul_warm);
+    // Istanbul unchanged and dirty writes cost one historical SLOAD.
+    try testing.expectEqual(@as(u64, 800), sstoreGasCostWithHardfork(42, 42, 42, false, false, true));
+    try testing.expectEqual(@as(u64, 800), sstoreGasCostWithHardfork(43, 42, 44, false, false, true));
 
     // Post-Berlin with warm access
     const post_berlin_warm = sstoreGasCostWithHardfork(42, 42, 42, false, true, true);
@@ -1608,9 +1611,9 @@ test "hardfork - edge cases across hardforks" {
     // Test edge cases that behave differently across hardforks
 
     // SSTORE with same value (no-op)
-    _ = 5000; // no_op_pre_istanbul: Always charged before Istanbul
-    _ = 200; // no_op_istanbul: Reduced in Istanbul
-    _ = 100; // no_op_berlin: Further reduced in Berlin
+    try testing.expectEqual(@as(u64, 5000), sstoreGasCostWithHardfork(0, 0, 0, false, false, false));
+    try testing.expectEqual(@as(u64, 800), sstoreGasCostWithHardfork(0, 0, 0, false, false, true));
+    try testing.expectEqual(@as(u64, 100), sstoreGasCostWithHardfork(0, 0, 0, false, true, true));
 
     // Verify current (Berlin+) behavior
     const current_no_op = sstoreGasCost(42, 42, 42, false);

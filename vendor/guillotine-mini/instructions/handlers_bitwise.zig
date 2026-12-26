@@ -8,6 +8,15 @@ const GasConstants = primitives.GasConstants;
 /// and a field: pc (program counter), hardfork
 pub fn Handlers(FrameType: type) type {
     return struct {
+        /// CLZ (0x1e, EIP-7939): zero has 256 leading zero bits.
+        pub fn clz(frame: *FrameType) FrameType.EvmError!void {
+            if (frame.getEvm().hardfork.isBefore(.OSAKA)) return error.InvalidOpcode;
+            try frame.consumeGas(GasConstants.GasFastStep);
+            const value = try frame.popStack();
+            try frame.pushStack(@clz(value));
+            frame.pc += 1;
+        }
+
         /// AND opcode (0x16) - Bitwise AND operation
         pub fn op_and(frame: *FrameType) FrameType.EvmError!void {
             try frame.consumeGas(GasConstants.GasFastestStep);
