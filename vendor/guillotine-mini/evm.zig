@@ -80,6 +80,8 @@ pub fn Evm(comptime config: EvmConfig) type {
         gas_refund: u64,
         /// Balance, nonce and code changes made by this transaction, oldest first.
         account_journal: std.ArrayList(AccountChange),
+        // A suspended async transaction keeps its checkpoint until completion.
+        transaction_checkpoint: ?Checkpoint = null,
         hardfork: Hardfork = Hardfork.DEFAULT,
         fork_transition: ?primitives.ForkTransition = null,
         origin: primitives.Address,
@@ -201,6 +203,8 @@ pub fn Evm(comptime config: EvmConfig) type {
         /// Must be called before any transaction execution (call or inner_create)
         pub fn initTransactionState(self: *Self, blob_versioned_hashes: ?[]const [32]u8) !void {
             const arena_allocator = self.arena.allocator();
+            // Discard any abandoned async transaction before reusing the handle.
+            self.finishTransaction(false);
             // Preserve state installed by the caller before execution.
             self.storage.original_storage.clearRetainingCapacity();
             self.storage.clearTransient();
@@ -326,6 +330,30 @@ pub fn Evm(comptime config: EvmConfig) type {
                 .original_storage = try self.storage.original_storage.clone(),
                 .transient = try self.storage.transient.clone(),
             };
+        }
+
+        /// Keep the same rollback boundary for the initial transfer and the
+        /// whole call tree. Even a zero-value transaction can move funds inside.
+        pub fn beginTransaction(self: *Self, caller: primitives.Address, address: primitives.Address, value: u256) !void {
+            self.transaction_checkpoint = try self.checkpoint();
+            errdefer self.finishTransaction(false);
+            if (value == 0) return;
+
+            try self.loadAccount(caller);
+            const balance = self.get_balance(caller);
+            if (balance < value) return error.InsufficientBalance;
+            if (caller.equals(address)) return;
+
+            try self.loadAccount(address);
+            const total = try std.math.add(u256, self.get_balance(address), value);
+            try self.setBalanceWithSnapshot(caller, balance - value);
+            try self.setBalanceWithSnapshot(address, total);
+        }
+
+        fn finishTransaction(self: *Self, success: bool) void {
+            const saved = self.transaction_checkpoint orelse return;
+            self.transaction_checkpoint = null;
+            if (!success) self.revertTo(saved);
         }
 
         /// Undo every state change made since `saved`. Use each checkpoint once.
@@ -631,18 +659,11 @@ pub fn Evm(comptime config: EvmConfig) type {
                 };
             }
 
-            // Transfer value from caller to recipient (if value > 0)
-            if (value > 0 and self.host != null) {
-                const sender_balance = if (self.host) |h| h.getBalance(caller) else 0;
-                if (sender_balance < value) {
-                    return makeFailure(self.arena.allocator(), 0);
-                }
-                if (self.host) |h| {
-                    h.setBalance(caller, sender_balance - value);
-                    const recipient_balance = h.getBalance(address);
-                    h.setBalance(address, recipient_balance + value);
-                }
-            }
+            self.beginTransaction(caller, address, value) catch {
+                return makeFailure(self.arena.allocator(), 0);
+            };
+            // Every early failure rolls back unless success was recorded first.
+            defer self.finishTransaction(false);
 
             // Note: intrinsic gas should be deducted by the caller (e.g., test runner)
             // before calling this function. This function receives gas that's already
@@ -662,15 +683,6 @@ pub fn Evm(comptime config: EvmConfig) type {
                     ) catch |err| {
                         // On error, return failure
                         std.debug.print("Precompile execution error: {}\n", .{err});
-                        // Reverse value transfer on error
-                        if (value > 0 and self.host != null) {
-                            if (self.host) |h| {
-                                const sender_balance = h.getBalance(caller);
-                                const recipient_balance = h.getBalance(address);
-                                h.setBalance(caller, sender_balance + value);
-                                h.setBalance(address, recipient_balance - value);
-                            }
-                        }
                         return CallResult{
                             .success = false,
                             .gas_left = 0,
@@ -722,6 +734,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                     }
                     self.selfdestructed_accounts.clearRetainingCapacity();
 
+                    self.finishTransaction(true);
                     return CallResult{
                         .success = true,
                         .gas_left = @as(u64, @intCast(gas)) - result.gas_used,
@@ -736,6 +749,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 self.storage.clearTransient();
                 self.selfdestructed_accounts.clearRetainingCapacity();
 
+                self.finishTransaction(true);
                 return CallResult{
                     .success = true,
                     .gas_left = @intCast(gas),
@@ -765,15 +779,6 @@ pub fn Evm(comptime config: EvmConfig) type {
 
             // Execute the frame (don't cache pointer - it may become invalid during nested calls)
             self.frames.items[self.frames.items.len - 1].execute() catch {
-                // Error case - reverse value transfer if needed
-                if (value > 0 and self.host != null) {
-                    if (self.host) |h| {
-                        const sender_balance = h.getBalance(caller);
-                        const recipient_balance = h.getBalance(address);
-                        h.setBalance(caller, sender_balance + value);
-                        h.setBalance(address, recipient_balance - value);
-                    }
-                }
                 // Return failure (arena will clean up)
                 return makeFailure(self.arena.allocator(), 0);
             };
@@ -790,15 +795,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             // (test runner) after calculating coinbase payment based on gas actually consumed.
             // The refund counter is NOT reset here - caller needs access to it.
 
-            // Reverse value transfer if transaction reverted
-            if (frame.reverted and value > 0 and self.host != null) {
-                if (self.host) |h| {
-                    const sender_balance = h.getBalance(caller);
-                    const recipient_balance = h.getBalance(address);
-                    h.setBalance(caller, sender_balance + value);
-                    h.setBalance(address, recipient_balance - value);
-                }
-            }
+            self.finishTransaction(!frame.reverted);
 
             // Return result (execution gas left; intrinsic gas handled by caller)
             var result = if (frame.reverted)
@@ -892,8 +889,11 @@ pub fn Evm(comptime config: EvmConfig) type {
                 self.async_executor = AsyncExecutorType.init(self);
             }
 
-            // Delegate to async executor
-            return try self.async_executor.?.callOrContinue(input);
+            // Yielding preserves the checkpoint. Errors and terminal results do not.
+            errdefer self.finishTransaction(false);
+            const output = try self.async_executor.?.callOrContinue(input);
+            if (output == .result) self.finishTransaction(output.result.success);
+            return output;
         }
 
         /// Execute until we hit a yield point or complete
@@ -926,6 +926,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 // frame and pops it. A storage injector needs that same frame until
                 // the caller acknowledges the commit.
                 if (self.frames.items.len == 1) {
+                    if (self.frames.items[0].reverted) self.finishTransaction(false);
                     if (self.storage.storage_injector == null) return try self.finalizeAndReturnResult();
                     log.debug("executeUntilYieldOrComplete: Last frame, dumping changes", .{});
                     const changes_json = try self.dumpStateChanges();

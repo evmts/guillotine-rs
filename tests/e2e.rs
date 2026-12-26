@@ -1136,6 +1136,98 @@ mod async_frames {
         }
     }
 
+    #[test]
+    fn top_level_value_applies_once_and_rolls_back_on_failure() {
+        const COMMIT: u8 = 5;
+        let spec = b"Cancun";
+        for asynchronous in [false, true] {
+            for exit in [0xf3, 0xfd, 0xfe] {
+                // SAFETY: the fork name lives for the entire call.
+                let handle = unsafe { ffi::evm_create(spec.as_ptr(), spec.len(), 0) };
+                assert!(!handle.is_null());
+                let _instance = Instance(handle);
+                let from = [0x11; 20];
+                let to = [0x55; 20];
+                let word = |n| {
+                    let mut bytes = [0u8; 32];
+                    bytes[31] = n;
+                    bytes
+                };
+                // SAFETY: the instance owns the live handle, addresses and words
+                // have the ABI widths, and request/output remain writable throughout.
+                unsafe {
+                    assert!(ffi::evm_set_balance(
+                        handle,
+                        from.as_ptr(),
+                        word(20).as_ptr()
+                    ));
+                    assert!(ffi::evm_set_balance(
+                        handle,
+                        to.as_ptr(),
+                        word(100).as_ptr()
+                    ));
+                    if asynchronous {
+                        assert!(evm_enable_storage_injector(handle));
+                    }
+                    // Read the recipient and sender again on the same handle, without reset.
+                    let success = exit == 0xf3;
+                    for (target, value, opcode, expected) in [
+                        (to, 7, exit, 107),
+                        (to, 0, 0xf3, if success { 107 } else { 100 }),
+                        (from, 0, 0xf3, if success { 13 } else { 20 }),
+                    ] {
+                        let code = [0x47, 0x60, 0, 0x52, 0x60, 32, 0x60, 0, opcode];
+                        assert!(ffi::evm_set_bytecode(handle, code.as_ptr(), code.len()));
+                        assert!(ffi::evm_set_execution_context(
+                            handle,
+                            100_000,
+                            from.as_ptr(),
+                            target.as_ptr(),
+                            word(value).as_ptr(),
+                            [].as_ptr(),
+                            0
+                        ));
+                        if asynchronous {
+                            let mut request = Request {
+                                kind: 255,
+                                address: [0; 20],
+                                slot: [0; 32],
+                                json_len: 0,
+                                json_data: [0; 16_384],
+                            };
+                            let ok = evm_call_ffi(handle, &mut request);
+                            if opcode == 0xfe {
+                                assert!(!ok);
+                                assert!(!ffi::evm_has_result(handle));
+                                continue;
+                            }
+                            assert!(ok);
+                            assert_eq!(request.kind, COMMIT);
+                            assert!(!ffi::evm_has_result(handle));
+                            assert!(evm_continue_ffi(
+                                handle,
+                                COMMIT,
+                                [].as_ptr(),
+                                0,
+                                &mut request
+                            ));
+                            assert_eq!(request.kind, 0);
+                        } else {
+                            assert_eq!(ffi::evm_execute(handle), opcode == 0xf3);
+                            assert!(ffi::evm_has_result(handle));
+                        }
+                        assert_eq!(ffi::evm_is_success(handle), opcode == 0xf3);
+                        if opcode != 0xfe {
+                            let mut output = [0; 32];
+                            assert_eq!(ffi::evm_get_output(handle, output.as_mut_ptr(), 32), 32);
+                            assert_eq!(output, word(expected));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn check_completion(inject: bool, exit: u8) {
         const COMMIT: u8 = 5;
         let spec = b"Cancun";

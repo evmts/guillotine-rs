@@ -72,7 +72,10 @@ assert!(outcome.result.is_success());
 assert_eq!(outcome.result.output().unwrap()[31], 42);
 ```
 
-The adapter returns output, execution gas, logs and changed storage slots. It
+The adapter returns output, execution gas, logs and changed storage slots.
+For ordinary calls it transfers value before execution and includes net
+balance changes in the successful result, even for accounts without storage
+writes. Failed calls discard the transfer. The adapter
 exposes the effective transaction price through `GASPRICE`, forwards EIP-2930
 access lists and EIP-4844 blob versioned hashes, reads the
 caller and destination from the REVM database, and loads storage slots
@@ -113,6 +116,7 @@ records the upstream revisions and local changes.
 
 - C ABI error-code, log-level, async-tag, execution-outcome, gas-range, and REVM `SpecId` <-> native hardfork bijections.
 - `evm_reset` state-isolation, idempotence, loader-clearance, and cross-transaction non-interference theorems.
+- The CALL value model checks insufficient funds, self-transfers, recipient overflow, conservation and word bounds before bytecode runs. The Zig implementation is checked separately through differential tests.
 - EIP-2930 access-list flat buffer packing bounds (`count * 20`, `key_count * 32`) and EIP-4844 blob-hash lookup & post-reset zeroing invariants.
 
 ```sh
@@ -144,13 +148,13 @@ BENCH_ITERS=200 cargo bench --locked --bench evm_bench   # fast smoke mode
 cargo bench --locked --bench transaction
 ```
 
-### Cloudflare verification
+### Verification gates
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 43 theorems across 2 modules, including topic and hash bounds | `lake --dir formal build` |
+| Lean | 51 theorems across 2 modules, including CALL value arithmetic | `lake --dir formal build` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
-| [Memory review](MEMORY.md) | 18 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
+| [Memory review](MEMORY.md) | 27 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
 | Differential tests | Random binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
 | Benchmarks | Alternating fresh and reused ADD handles, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |

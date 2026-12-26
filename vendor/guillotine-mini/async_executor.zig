@@ -190,18 +190,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
                 try self.evm.access_list_manager.preWarmFromAccessList(list);
             }
 
-            // Transfer value if needed
-            if (value > 0 and self.evm.host != null) {
-                const sender_balance = if (self.evm.host) |h| h.getBalance(caller) else 0;
-                if (sender_balance < value) {
-                    return error.InsufficientBalance;
-                }
-                if (self.evm.host) |h| {
-                    h.setBalance(caller, sender_balance - value);
-                    const recipient_balance = h.getBalance(address);
-                    h.setBalance(address, recipient_balance + value);
-                }
-            }
+            try self.evm.beginTransaction(caller, address, value);
 
             // Create frame WITHOUT defer (critical!)
             log.debug("callOrContinue: Creating frame with address={any}", .{address.bytes});

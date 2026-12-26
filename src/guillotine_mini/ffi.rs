@@ -261,6 +261,17 @@ extern "C" {
     /// Get gas refund counter after execution
     pub fn evm_get_gas_refund(handle: *mut EvmHandle) -> u64;
 
+    /// Iterate final balances after successful execution. Start the cursor at zero.
+    /// Addresses can repeat. False indicates that no changes remain.
+    /// - `address_out`: 20-byte buffer
+    /// - `value_out`: 32-byte buffer (big-endian u256)
+    pub fn evm_next_balance_change(
+        handle: *mut EvmHandle,
+        cursor: *mut usize,
+        address_out: *mut u8,
+        value_out: *mut u8,
+    ) -> bool;
+
     /// Get number of storage changes (entries present in storage map)
     pub fn evm_get_storage_change_count(handle: *mut EvmHandle) -> usize;
 

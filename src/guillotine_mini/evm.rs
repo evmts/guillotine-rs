@@ -4,7 +4,7 @@
 //! REVM's Database trait for state management.
 //!
 //! The adapter executes calls and returns native execution gas, output, logs,
-//! and changed storage slots. It forwards EIP-2930 access lists and EIP-4844
+//! changed balances and changed storage slots. It forwards EIP-2930 access lists and EIP-4844
 //! blob versioned hashes, seeds caller and destination account data, loads each
 //! nested call target's balance, nonce and code from the database when
 //! execution first calls it, and loads each storage slot when execution first
@@ -134,7 +134,7 @@ where
 
     /// Execute a call using the current database and block context.
     ///
-    /// The result includes changed storage slots. The caller controls whether
+    /// The result includes changed balances and storage slots. The caller chooses whether
     /// to commit the changes to its database. A native execution failure with
     /// a result is mapped to a REVM revert.
     ///
@@ -440,6 +440,40 @@ where
         if is_success {
             let change_count = unsafe { ffi::evm_get_storage_change_count(self.handle) };
             let db = self.ctx.journaled_state.db_mut();
+            // CREATE still runs initcode at a placeholder address. Never
+            // attribute its endowment to that address in the returned state.
+            if matches!(tx.kind, TxKind::Call(_)) {
+                let mut seen = std::collections::HashSet::new();
+                let mut cursor = 0;
+                let mut address = [0; 20];
+                let mut balance = [0; 32];
+                // SAFETY: execution has completed, the handle is live and the
+                // cursor and both exact-width buffers are exclusively writable.
+                while unsafe {
+                    ffi::evm_next_balance_change(
+                        self.handle,
+                        &mut cursor,
+                        address.as_mut_ptr(),
+                        balance.as_mut_ptr(),
+                    )
+                } {
+                    let addr = types::address_from_bytes(&address);
+                    if !seen.insert(addr) {
+                        continue;
+                    }
+                    let value = types::u256_from_be_bytes(&balance);
+                    let mut info = db
+                        .basic(addr)
+                        .map_err(EvmAdapterError::Db)?
+                        .unwrap_or_default();
+                    if info.balance != value {
+                        info.balance = value;
+                        let mut account = Account::from(info);
+                        account.mark_touch();
+                        state.insert(addr, account);
+                    }
+                }
+            }
             for index in 0..change_count {
                 let mut addr_bytes = [0; 20];
                 let mut slot_bytes = [0; 32];

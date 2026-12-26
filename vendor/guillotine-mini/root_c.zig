@@ -796,6 +796,8 @@ export fn evm_call_ffi(
     if (handle) |h| {
         const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
 
+        // A prior success must not expose an in-flight journal as committed.
+        ctx.result = null;
         if (ctx.bytecode.len == 0) {
             request_out.output_type = 255;
             return false;
@@ -1023,6 +1025,30 @@ export fn evm_get_gas_refund(handle: ?*EvmHandle) u64 {
         return ctx.evm.gas_refund;
     }
     return 0;
+}
+
+/// Iterate successful balance writes in journal order. Multiple writes to
+/// the same address always report its final balance. Start with cursor zero.
+export fn evm_next_balance_change(
+    handle: ?*EvmHandle,
+    cursor: *usize,
+    address_out: [*]u8,
+    value_out: [*]u8,
+) bool {
+    const h = handle orelse return false;
+    const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
+    const result = ctx.result orelse return false;
+    if (!result.success) return false;
+    const changes = ctx.evm.account_journal.items;
+    while (cursor.* < changes.len) {
+        const change = changes[cursor.*];
+        cursor.* += 1;
+        if (change.previous != .balance) continue;
+        @memcpy(address_out[0..20], &change.address.bytes);
+        std.mem.writeInt(u256, value_out[0..32], ctx.evm.get_balance(change.address), .big);
+        return true;
+    }
+    return false;
 }
 
 /// Get number of storage slots written during execution

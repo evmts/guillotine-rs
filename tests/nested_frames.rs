@@ -233,6 +233,30 @@ fn run_at(spec: SpecId, label: &str, db: InMemoryDB, value: u64) -> Outcome {
         *expected_gas,
         "{label}: gas"
     );
+    // With gas price zero, compare the balance delta set independently of
+    // fee/nonce bookkeeping. This also checks value-only child accounts.
+    let balances = |state: &EvmState| {
+        state
+            .iter()
+            .filter_map(|(address, account)| {
+                let before = db
+                    .cache
+                    .accounts
+                    .get(address)
+                    .map(|a| a.info.balance)
+                    .unwrap_or_default();
+                (before != account.info.balance).then_some((*address, account.info.balance))
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(
+        balances(&actual.state),
+        balances(&expected.state),
+        "{label}: balances"
+    );
+    for account in actual.state.values() {
+        assert!(account.is_touched(), "{label}: missing touch flag");
+    }
     let storage = changed_storage(&actual.state);
     assert_eq!(
         storage,
@@ -914,4 +938,225 @@ fn prague_inspection_returns_the_designator_instead_of_the_delegate_code() {
     let mut expected = [0u8; 32];
     expected[..23].copy_from_slice(&child.0);
     assert_eq!(output.words, [word(23), U256::from_be_bytes(expected)]);
+}
+
+#[test]
+fn top_level_value_is_visible_to_selfbalance_and_sender_balance() {
+    let parent = Asm::default()
+        .op(CALLVALUE)
+        .save(0)
+        .op(SELFBALANCE)
+        .save(1)
+        .push(address_word(PARENT))
+        .op(BALANCE)
+        .save(2)
+        .push(address_word(SENDER))
+        .op(BALANCE)
+        .save(3)
+        .op(SELFBALANCE)
+        .push(U256::ZERO)
+        .op(SSTORE)
+        .finish(RETURN, 4);
+
+    let outcome = run("top-level value", database(&[(PARENT, 100, &parent)]), 7);
+
+    assert_eq!(
+        outcome.words,
+        vec![word(7), word(107), word(107), word(999_993)]
+    );
+    assert_eq!(
+        outcome.storage,
+        Storage::from([((PARENT, U256::ZERO), word(107))])
+    );
+}
+
+#[test]
+fn parent_can_forward_only_freshly_received_value() {
+    let child = Asm::default()
+        .op(SELFBALANCE)
+        .save(0)
+        .push(address_word(PARENT))
+        .op(BALANCE)
+        .save(1)
+        .push(address_word(SENDER))
+        .op(BALANCE)
+        .save(2)
+        .op(SELFBALANCE)
+        .push(U256::ZERO)
+        .op(SSTORE)
+        .finish(RETURN, 3);
+    // PARENT starts empty, so the call succeeds only if value arrived first.
+    let parent = Asm::default()
+        .call(CALL, CHILD, 7, 0)
+        .save(0)
+        .push(word(96))
+        .push(U256::ZERO)
+        .push(word(32))
+        .op(RETURNDATACOPY)
+        .op(SELFBALANCE)
+        .save(4)
+        .push(address_word(CHILD))
+        .op(BALANCE)
+        .save(5)
+        .finish(RETURN, 6);
+
+    let outcome = run(
+        "forward fresh value",
+        database(&[(PARENT, 0, &parent), (CHILD, 0, &child)]),
+        7,
+    );
+
+    assert_eq!(
+        outcome.words,
+        vec![
+            word(1),       // call succeeded
+            word(7),       // CHILD SELFBALANCE
+            word(0),       // PARENT, seen by CHILD
+            word(999_993), // SENDER, seen by CHILD
+            word(0),       // PARENT SELFBALANCE after the call
+            word(7),       // CHILD, seen by PARENT
+        ]
+    );
+    assert_eq!(
+        outcome.storage,
+        Storage::from([((CHILD, U256::ZERO), word(7))])
+    );
+}
+
+#[test]
+fn failed_inner_call_keeps_top_level_value() {
+    // REVERT returns SELFBALANCE bytes, exposing the balance CHILD saw.
+    let reverting = Asm::default()
+        .store(SSTORE, 0, 1)
+        .op(SELFBALANCE)
+        .push(U256::ZERO)
+        .op(REVERT);
+    let halting = Asm::default().store(SSTORE, 0, 1).op(INVALID);
+
+    for (label, child, forwarded, returned_len) in [
+        ("inner revert", &reverting, 5, 5),
+        ("inner halt", &halting, 5, 0),
+        ("insufficient balance", &reverting, 8, 0),
+    ] {
+        let parent = Asm::default()
+            .call(CALL, CHILD, forwarded, 0)
+            .save(0)
+            .op(RETURNDATASIZE)
+            .save(1)
+            .op(SELFBALANCE)
+            .save(2)
+            .push(address_word(CHILD))
+            .op(BALANCE)
+            .save(3)
+            .push(address_word(SENDER))
+            .op(BALANCE)
+            .save(4)
+            .op(SELFBALANCE)
+            .push(U256::ZERO)
+            .op(SSTORE)
+            .finish(RETURN, 5);
+
+        let outcome = run(
+            label,
+            database(&[(PARENT, 0, &parent), (CHILD, 0, child)]),
+            7,
+        );
+
+        assert_eq!(
+            outcome.words,
+            vec![word(0), word(returned_len), word(7), word(0), word(999_993),],
+            "{label}"
+        );
+        // CHILD's write is rolled back; PARENT's later write remains.
+        assert_eq!(
+            outcome.storage,
+            Storage::from([((PARENT, U256::ZERO), word(7))]),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn value_only_transfer_creates_a_balance_delta_for_an_empty_recipient() {
+    run("empty destination", database(&[]), 7);
+}
+
+#[test]
+fn value_changes_merge_with_storage_and_preserve_existing_account_metadata() {
+    let parent = Asm::default().store(SSTORE, 1, 7).op(STOP);
+    let db = database(&[(PARENT, 100, &parent)]);
+    let code_hash = db.cache.accounts[&PARENT].info.code_hash;
+    let ctx = Context::mainnet().with_db(db);
+    let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+    for value in [7, 0, 9] {
+        let tx = TxEnv::builder()
+            .caller(SENDER)
+            .kind(TxKind::Call(PARENT))
+            .value(word(value))
+            .gas_limit(200_000)
+            .build()
+            .unwrap();
+        let outcome = evm.transact(tx).unwrap();
+        assert!(outcome.result.is_success());
+        let account = &outcome.state[&PARENT];
+        assert_eq!(account.info.balance, word(100 + value));
+        assert_eq!(account.info.nonce, 1);
+        assert_eq!(account.info.code_hash, code_hash);
+        assert_eq!(account.storage[&word(1)].present_value, word(7));
+        assert_eq!(outcome.state.contains_key(&SENDER), value != 0);
+        if value != 0 {
+            assert_eq!(outcome.state[&SENDER].info.balance, word(1_000_000 - value));
+        }
+    }
+}
+
+#[test]
+fn value_failure_does_not_publish_accounts_or_writes() {
+    let start = Asm::default().call(CALL, CHILD, 7, 0).store(SSTORE, 1, 7);
+    for (exit, value) in [(REVERT, 7), (INVALID, 7), (STOP, 1_000_001)] {
+        let parent = if exit == REVERT {
+            start.clone().finish(REVERT, 0)
+        } else {
+            start.clone().op(exit)
+        };
+        let db = database(&[(PARENT, 0, &parent), (CHILD, 1, &Asm::default().op(STOP))]);
+        let ctx = Context::mainnet().with_db(db);
+        let tx = TxEnv::builder()
+            .caller(SENDER)
+            .kind(TxKind::Call(PARENT))
+            .gas_limit(200_000)
+            .value(word(value))
+            .build()
+            .unwrap();
+        let outcome = GuillotineMiniEvm::try_new(ctx)
+            .unwrap()
+            .transact(tx)
+            .unwrap();
+        assert!(!outcome.result.is_success());
+        assert!(outcome.state.is_empty());
+    }
+}
+
+#[test]
+fn self_transfer_and_recipient_overflow_do_not_wrap_balances() {
+    for target in [SENDER, PARENT] {
+        let mut db = database(&[]);
+        for address in [SENDER, PARENT] {
+            db.insert_account_info(address, AccountInfo::from_balance(U256::MAX));
+        }
+        let ctx = Context::mainnet().with_db(db);
+        let tx = TxEnv::builder()
+            .caller(SENDER)
+            .kind(TxKind::Call(target))
+            .gas_limit(200_000)
+            .value(word(1))
+            .build()
+            .unwrap();
+        let outcome = GuillotineMiniEvm::try_new(ctx)
+            .unwrap()
+            .transact(tx)
+            .unwrap();
+        assert_eq!(outcome.result.is_success(), target == SENDER);
+        assert!(outcome.state.is_empty());
+    }
 }

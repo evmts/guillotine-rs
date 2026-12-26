@@ -8,7 +8,9 @@
   versioned hashes), allocate-before-free updates for access list and blob hash
   buffers, set the transaction origin on all hardforks, warm both transaction
   participants from Berlin onward, set the effective gas price via `evm_set_gas_price`, report storage
-  writes and execution status, load absent storage slots
+  writes and execution status, apply top-level call value in both native
+  execution paths, restore failed transactions and expose final balances
+  through `evm_next_balance_change`, load absent storage slots
   through `evm_set_storage_loader`, load missing account data for nested calls
   and external balance, code size and code copy operations through
   `evm_set_account_loader`, restore failed nested frames through

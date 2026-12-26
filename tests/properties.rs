@@ -57,6 +57,36 @@ fn run_binary_opcode(opcode: u8, top: [u8; 32], second: [u8; 32]) -> Vec<u8> {
 
 proptest! {
     #[test]
+    fn call_value_matches_checked_word_arithmetic(
+        sender in any::<[u8;32]>(), recipient in any::<[u8;32]>(), amount in any::<[u8;32]>(),
+        same in any::<bool>(),
+    ) {
+        let from = address!("1000000000000000000000000000000000000000");
+        let to = if same { from } else { address!("2000000000000000000000000000000000000000") };
+        let sender = U256::from_be_bytes(sender);
+        let recipient = U256::from_be_bytes(recipient);
+        let amount = U256::from_be_bytes(amount);
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(to, AccountInfo::from_balance(recipient));
+        db.insert_account_info(from, AccountInfo::from_balance(sender));
+        let ctx = Context::mainnet().with_db(db);
+        let tx = TxEnv::builder().caller(from).kind(TxKind::Call(to)).value(amount)
+            .gas_limit(100_000).build().unwrap();
+        let outcome = GuillotineMiniEvm::try_new(ctx).unwrap().transact(tx).unwrap();
+        let debit = sender.checked_sub(amount);
+        let credit = recipient.checked_add(amount);
+        let accepted = debit.is_some() && (same || credit.is_some());
+        prop_assert_eq!(outcome.result.is_success(), accepted);
+        if !accepted || same || amount.is_zero() {
+            prop_assert!(outcome.state.is_empty());
+        } else {
+            prop_assert_eq!(outcome.state.len(), 2);
+            prop_assert_eq!(outcome.state[&from].info.balance, debit.unwrap());
+            prop_assert_eq!(outcome.state[&to].info.balance, credit.unwrap());
+        }
+    }
+
+    #[test]
     fn origin_uses_the_current_sender_after_reset(
         first in any::<[u8; 20]>(),
         second in any::<[u8; 20]>(),

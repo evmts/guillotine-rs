@@ -675,4 +675,56 @@ theorem blobHashAt_after_reset_is_zero (s : ExecutionState) (idx : Nat) :
     blobHashAt (evmReset s).blobVersionedHashes idx = 0 := by
   rfl
 
+/-! ## CALL value arithmetic
+
+Model the two account balances at entry to a top-level call, before executing
+bytecode. The two observations coincide for a self-call. No fees are included.
+-/
+
+def transferValue (sender recipient value : Nat) (same : Bool) : Option (Nat × Nat) :=
+  if sender < value then none
+  else if same then some (sender, recipient)
+  else if recipient + value < 2^256 then some (sender - value, recipient + value)
+  else none
+
+theorem transfer_insufficient (s r v : Nat) (same : Bool) (h : s < v) :
+    transferValue s r v same = none := by
+  simp [transferValue, h]
+
+theorem transfer_self (s v : Nat) (h : v ≤ s) :
+    transferValue s s v true = some (s, s) := by
+  simp [transferValue, Nat.not_lt.mpr h]
+
+theorem transfer_overflow (s r v : Nat) (h : 2^256 ≤ r + v) :
+    transferValue s r v false = none := by
+  simp [transferValue, Nat.not_lt.mpr h]
+
+theorem transfer_conserves_balance (s r v a b : Nat) (same : Bool)
+    (h : transferValue s r v same = some (a, b)) :
+    a + b = s + r := by
+  unfold transferValue at h
+  split at h
+  · contradiction
+  split at h
+  · simp at h
+    omega
+  split at h
+  · simp at h
+    omega
+  · contradiction
+
+theorem transfer_bounded (s r v a b : Nat) (hs : s < 2^256) (hr : r < 2^256)
+    (same : Bool) (h : transferValue s r v same = some (a, b)) :
+    a < 2^256 ∧ b < 2^256 := by
+  unfold transferValue at h
+  split at h
+  · contradiction
+  split at h
+  · simp at h
+    omega
+  split at h
+  · simp at h
+    omega
+  · contradiction
+
 end GuillotineRsFormal
