@@ -57,14 +57,19 @@ pub const BLS12_MAP_FP2_TO_G2_ADDRESS: Address = Address.fromU256(0x13);
 pub fn isPrecompile(address: Address, hardfork: Hardfork) bool {
     const addr_int = address.toU256();
 
-    return switch (hardfork) {
-        .FRONTIER, .HOMESTEAD => addr_int >= 0x01 and addr_int <= 0x04,
-        .BYZANTIUM => addr_int >= 0x01 and addr_int <= 0x08,
-        .ISTANBUL => addr_int >= 0x01 and addr_int <= 0x09,
-        .CANCUN => addr_int >= 0x01 and addr_int <= 0x0A,
-        .PRAGUE => addr_int >= 0x01 and addr_int <= 0x13,
-        else => false,
-    };
+    // Each fork extends the previous range, including on later forks
+    // which introduce no new precompiles.
+    const last: u256 = if (hardfork.isAtLeast(.PRAGUE))
+        0x13
+    else if (hardfork.isAtLeast(.CANCUN))
+        0x0a
+    else if (hardfork.isAtLeast(.ISTANBUL))
+        0x09
+    else if (hardfork.isAtLeast(.BYZANTIUM))
+        0x08
+    else
+        0x04;
+    return addr_int >= 1 and addr_int <= last;
 }
 
 /// Execute a precompile contract

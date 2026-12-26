@@ -179,7 +179,7 @@ impl<'a, DB: Database> StorageLoader<'a, DB> {
     }
 
     /// C ABI callback for `evm_set_account_loader`. A missing account loads
-    /// as zero balance, zero nonce and empty code.
+    /// as zero balance, zero nonce and a null pointer with zero length.
     ///
     /// # Safety
     /// `context` must point to a live, exclusively borrowed `StorageLoader<DB>`,
@@ -199,12 +199,14 @@ impl<'a, DB: Database> StorageLoader<'a, DB> {
         }
         let address = super::types::address_from_bytes(address);
         let info = match loader.db.basic(address) {
-            Ok(info) => info.unwrap_or_default(),
+            Ok(info) => info,
             Err(error) => {
                 loader.error = Some(error);
                 return false;
             }
         };
+        let missing = info.is_none();
+        let info = info.unwrap_or_default();
         let code = match info.code {
             Some(code) => code,
             None if info.code_hash != KECCAK_EMPTY => {
@@ -223,7 +225,11 @@ impl<'a, DB: Database> StorageLoader<'a, DB> {
         unsafe {
             *balance_out = u256_to_be_bytes(&info.balance);
             *nonce_out = info.nonce;
-            *code_out = loader.code.as_ptr();
+            *code_out = if missing {
+                std::ptr::null()
+            } else {
+                loader.code.as_ptr()
+            };
             *code_len_out = loader.code.len();
         }
         true

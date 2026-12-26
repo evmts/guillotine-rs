@@ -3,7 +3,6 @@ const std = @import("std");
 const primitives = @import("primitives");
 const GasConstants = primitives.GasConstants;
 const Address = primitives.Address.Address;
-const precompiles = @import("precompiles");
 
 /// Handlers struct - provides system operation handlers for a Frame type
 /// The FrameType must have methods: getEvm, consumeGas, popStack, pushStack
@@ -150,34 +149,22 @@ pub fn Handlers(FrameType: type) type {
 
             var gas_cost = flatCallCost(evm.hardfork);
 
-            if (value_arg > 0) {
-                gas_cost += GasConstants.CallValueTransferGas;
-
-                // Check if target is a precompile (hardfork-aware)
-                // Precompiles are considered to always exist and should not incur new account cost
-                const is_precompile = precompiles.isPrecompile(call_address, evm.hardfork);
-
-                // The existence check below reads the target's native account state.
+            if (value_arg > 0) gas_cost += GasConstants.CallValueTransferGas;
+            const legacy = evm.hardfork.isBefore(.SPURIOUS_DRAGON);
+            if (legacy or value_arg > 0) {
                 try evm.loadAccount(call_address);
-
-                // EIP-150: Check if target account exists
-                // If calling non-existent account with value, add account creation cost
-                const target_exists = is_precompile or blk: {
-                    if (evm.host) |h| {
-                        const has_balance = h.getBalance(call_address) > 0;
-                        const has_code = h.getCode(call_address).len > 0;
-                        const has_nonce = h.getNonce(call_address) > 0;
-                        break :blk has_balance or has_code or has_nonce;
-                    } else {
-                        const has_balance = (evm.balances.get(call_address) orelse 0) > 0;
-                        const has_code = if (evm.code.get(call_address)) |code| code.len > 0 else false;
-                        const has_nonce = (evm.nonces.get(call_address) orelse 0) > 0;
-                        break :blk has_balance or has_code or has_nonce;
-                    }
-                };
-                if (!target_exists) {
-                    gas_cost += GasConstants.CallNewAccountGas; // +25000 for creating new account
-                }
+                // Before EIP-161 charge for absence, even on a zero-value
+                // call. Afterwards only a transfer to an empty account pays.
+                // Use stored code, not the code a delegation would execute.
+                // A precompile can also be absent from the database.
+                const exists = if (evm.host) |h|
+                    h.getBalance(call_address) != 0 or h.getNonce(call_address) != 0 or h.getCode(call_address).len != 0
+                else if (legacy)
+                    evm.balances.contains(call_address)
+                else
+                    evm.get_balance(call_address) != 0 or evm.getNonce(call_address) != 0 or
+                        (if (evm.code.get(call_address)) |code| code.len != 0 else false);
+                if (!exists) gas_cost += GasConstants.CallNewAccountGas;
             }
             // EIP-2929 (Berlin+): access target account (warm/cold)
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+

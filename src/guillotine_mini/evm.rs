@@ -470,11 +470,14 @@ where
                         continue;
                     }
                     let value = types::u256_from_be_bytes(&balance);
-                    let mut info = db
-                        .basic(addr)
-                        .map_err(EvmAdapterError::Db)?
-                        .unwrap_or_default();
-                    if info.balance != value {
+                    let before = db.basic(addr).map_err(EvmAdapterError::Db)?;
+                    // Before EIP-161 even a zero-value CALL can create an empty account.
+                    // SAFETY: same live handle and cursor as the successful iterator read.
+                    let created_empty = before.is_none()
+                        && value.is_zero()
+                        && unsafe { ffi::evm_legacy_touch_survives(self.handle, cursor) };
+                    let mut info = before.unwrap_or_default();
+                    if created_empty || info.balance != value {
                         info.balance = value;
                         let mut account = Account::from(info);
                         account.mark_touch();

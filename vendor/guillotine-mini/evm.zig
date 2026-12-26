@@ -344,7 +344,13 @@ pub fn Evm(comptime config: EvmConfig) type {
         pub fn beginTransaction(self: *Self, caller: primitives.Address, address: primitives.Address, value: u256) !void {
             self.transaction_checkpoint = try self.checkpoint();
             errdefer self.finishTransaction(false);
-            if (value == 0) return;
+            if (value == 0) {
+                if (self.hardfork.isBefore(.SPURIOUS_DRAGON) and self.host == null) {
+                    try self.loadAccount(address);
+                    if (!self.balances.contains(address)) try self.setBalanceWithSnapshot(address, 0);
+                }
+                return;
+            }
 
             try self.loadAccount(caller);
             const balance = self.get_balance(caller);
@@ -418,7 +424,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 address: *const [20]u8,
                 balance_out: *[32]u8,
                 nonce_out: *u64,
-                code_out: *[*]const u8,
+                code_out: *?[*]const u8,
                 code_len_out: *usize,
             ) callconv(.c) bool,
         };
@@ -431,13 +437,19 @@ pub fn Evm(comptime config: EvmConfig) type {
             const loader = self.account_loader orelse return;
             var balance_bytes: [32]u8 = undefined;
             var nonce: u64 = 0;
-            var code_ptr: [*]const u8 = &[_]u8{};
+            var code_ptr: ?[*]const u8 = null;
             var code_len: usize = 0;
             if (!loader.load(loader.context, &address.bytes, &balance_bytes, &nonce, &code_ptr, &code_len)) {
                 return errors.CallError.StorageError;
             }
+            // Pre-EIP-161 the absence of a balance entry distinguishes an
+            // absent account from one that exists with all fields zero.
+            if (code_ptr == null) {
+                if (code_len != 0) return errors.CallError.StorageError;
+                if (self.hardfork.isBefore(.SPURIOUS_DRAGON)) return;
+            }
             if (!self.code.contains(address)) {
-                const code = if (code_len == 0) &[_]u8{} else try self.arena.allocator().dupe(u8, code_ptr[0..code_len]);
+                const code = if (code_len == 0) &[_]u8{} else try self.arena.allocator().dupe(u8, code_ptr.?[0..code_len]);
                 try self.code.put(address, code);
             }
             if (!self.balances.contains(address)) {
@@ -1103,6 +1115,17 @@ pub fn Evm(comptime config: EvmConfig) type {
                 };
             }
 
+            // A successful legacy CALL creates its destination even at zero
+            // value. Journal the touch so an enclosing failure removes it.
+            if (call_type == .Call and value == 0 and self.hardfork.isBefore(.SPURIOUS_DRAGON) and
+                self.host == null and !self.balances.contains(address))
+            {
+                self.setBalanceWithSnapshot(address, 0) catch {
+                    self.revertTo(saved);
+                    return makeFailure(self.arena.allocator(), gas);
+                };
+            }
+
             // Get code for the target address
             const code = self.get_code(address);
             // std.debug.print("DEBUG inner_call: address={any} code.len={} frames={}\n", .{address.bytes, code.len, self.frames.items.len});
@@ -1421,6 +1444,10 @@ pub fn Evm(comptime config: EvmConfig) type {
             // EIP-161 increments the new contract nonce before its constructor runs.
             if (self.hardfork.isAtLeast(.SPURIOUS_DRAGON)) {
                 try self.setNonceWithSnapshot(new_address, 1);
+            } else if (self.host == null and !self.balances.contains(new_address)) {
+                // Legacy CALLs must see a newly created account even when
+                // its nonce, endowment and runtime are all zero.
+                try self.setBalanceWithSnapshot(new_address, 0);
             }
 
             // EIP-6780 (Cancun): Mark account as created BEFORE execution

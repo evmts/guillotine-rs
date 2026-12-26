@@ -1290,7 +1290,9 @@ fn pre_berlin_call_access_costs() {
     // EIP-150 (Tangerine Whistle) raised the base cost from 40 to 700.
     let forks = [
         (SpecId::FRONTIER, 40),
+        (SpecId::FRONTIER_THAWING, 40),
         (SpecId::HOMESTEAD, 40),
+        (SpecId::DAO_FORK, 40),
         (SpecId::TANGERINE, 700),
         (SpecId::SPURIOUS_DRAGON, 700),
         (SpecId::BYZANTIUM, 700),
@@ -1598,4 +1600,259 @@ fn first_child_of_a_new_constructor_uses_the_fork_initial_nonce() {
             "{label}"
         );
     }
+}
+
+/// Before Spurious Dragon, CALL charges 25,000 gas when the destination is
+/// absent, whatever the value. A present empty account is not charged, and the
+/// first call makes an absent one present. From Spurious Dragon (EIP-161), the
+/// charge requires nonzero value and an empty destination.
+#[test]
+fn call_new_account_gas_distinguishes_missing_from_present_empty() {
+    const SUB: u8 = 0x03;
+    const GAS: u8 = 0x5a;
+    const SWAP1: u8 = 0x90;
+    const NEW_ACCOUNT: u64 = 25_000;
+    const CALLS: u64 = 3;
+
+    let forks = [
+        (SpecId::FRONTIER, 40),
+        (SpecId::FRONTIER_THAWING, 40),
+        (SpecId::HOMESTEAD, 40),
+        (SpecId::DAO_FORK, 40),
+        (SpecId::TANGERINE, 700),
+        (SpecId::SPURIOUS_DRAGON, 700),
+        (SpecId::BYZANTIUM, 700),
+    ];
+
+    for value in [0u8, 1] {
+        // Asm::push(0) emits PUSH0, which these forks lack. Use PUSH1 for
+        // zeros and start memory output at word 1.
+        let mut asm = Asm::default();
+        for call in 0..CALLS {
+            asm = legacy_call(asm.op(GAS), CHILD, value, CHILD_GAS)
+                .op(GAS)
+                .op(SWAP1)
+                .save(2 * call + 2) // success flag
+                .op(SWAP1)
+                .op(SUB)
+                .save(2 * call + 1); // gas before - gas after
+        }
+        let parent = asm.push(word(CALLS * 64)).push(word(32)).op(RETURN);
+
+        for (spec, access) in forks {
+            for present in [false, true] {
+                let label = format!("{spec:?}, value={value}, present={present}");
+                let mut db = database(&[(PARENT, CALLS, &parent)]);
+                if present {
+                    db.insert_account_info(CHILD, AccountInfo::default());
+                }
+
+                let first_call_charged = if spec < SpecId::SPURIOUS_DRAGON {
+                    !present
+                } else {
+                    value != 0
+                };
+                // Codeless callees return the 2,300 stipend unused.
+                let transfer = if value == 0 { 0 } else { 9_000 - 2_300 };
+                // Seven pushes, CALL, and the closing GAS.
+                let base = 7 * 3 + access + transfer + 2;
+                let expected: Vec<U256> = (0..CALLS)
+                    .flat_map(|call| {
+                        let surcharge = if call == 0 && first_call_charged {
+                            NEW_ACCOUNT
+                        } else {
+                            0
+                        };
+                        [word(base + surcharge), word(1)]
+                    })
+                    .collect();
+
+                let outcome = run_at(spec, &label, db, 0);
+                assert_eq!(outcome.words, expected, "{label}");
+            }
+        }
+    }
+}
+
+fn legacy_call(mut parent: Asm, to: Address, value: u8, gas: u64) -> Asm {
+    // Historical forks require PUSH1 0 in place of PUSH0.
+    for _ in 0..4 {
+        parent = parent.op(0x60).op(0);
+    }
+    parent
+        .op(0x60)
+        .op(value)
+        .push(address_word(to))
+        .push(word(gas))
+        .op(CALL)
+}
+
+#[test]
+fn failed_calls_do_not_make_missing_accounts_present() {
+    let child = legacy_call(Asm::default(), GRANDCHILD, 0, 50_000).op(INVALID);
+    for spec in [SpecId::FRONTIER, SpecId::TANGERINE] {
+        for direct in [false, true] {
+            let first = if direct {
+                // Insufficient balance.
+                legacy_call(Asm::default(), GRANDCHILD, 1, CHILD_GAS)
+            } else {
+                // Inner zero-value CALL succeeds but its parent fails.
+                legacy_call(Asm::default(), CHILD, 0, CHILD_GAS)
+            };
+            let parent = legacy_call(first.save(1), GRANDCHILD, 0, CHILD_GAS)
+                .save(2)
+                .push(word(64))
+                .push(word(32))
+                .op(RETURN);
+            let label = format!("{spec:?} direct={direct}");
+            let db = database(&[(PARENT, 0, &parent), (CHILD, 0, &child)]);
+            assert_eq!(run_at(spec, &label, db, 0).words, [word(0), word(1)]);
+        }
+    }
+}
+
+#[test]
+fn identity_call_charges_for_an_absent_destination() {
+    let identity = address!("0000000000000000000000000000000000000004");
+    for spec in [
+        SpecId::FRONTIER,
+        SpecId::HOMESTEAD,
+        SpecId::DAO_FORK,
+        SpecId::TANGERINE,
+        SpecId::SPURIOUS_DRAGON,
+        SpecId::BYZANTIUM,
+        SpecId::CONSTANTINOPLE,
+        SpecId::PETERSBURG,
+        SpecId::ISTANBUL,
+        SpecId::MUIR_GLACIER,
+        SpecId::BERLIN,
+        SpecId::LONDON,
+        SpecId::ARROW_GLACIER,
+        SpecId::GRAY_GLACIER,
+        SpecId::MERGE,
+        SpecId::SHANGHAI,
+        SpecId::CANCUN,
+        SpecId::PRAGUE,
+        SpecId::OSAKA,
+    ] {
+        for value in [0, 1] {
+            let parent = legacy_call(Asm::default(), identity, value, CHILD_GAS).op(STOP);
+            let db = database(&[(PARENT, 1, &parent)]);
+            run_at(spec, &format!("identity {spec:?} value={value}"), db, 0);
+        }
+    }
+}
+
+#[test]
+fn legacy_empty_account_survives_commit_only_after_a_successful_touch() {
+    use revm::{Database, DatabaseCommit};
+    for spec in [SpecId::FRONTIER, SpecId::TANGERINE, SpecId::SPURIOUS_DRAGON] {
+        for success in [false, true] {
+            let parent = legacy_call(Asm::default(), CHILD, u8::from(!success), CHILD_GAS).op(STOP);
+            let mut db = database(&[(PARENT, 0, &parent)]);
+            let ctx = Context::mainnet()
+                .modify_cfg_chained(|cfg| cfg.spec = spec)
+                .with_db(db.clone());
+            let tx = TxEnv::builder()
+                .caller(SENDER)
+                .kind(TxKind::Call(PARENT))
+                .gas_limit(1_000_000)
+                .build()
+                .unwrap();
+            let mut adapter = GuillotineMiniEvm::try_new(ctx).unwrap();
+            let result = adapter.transact(tx.clone()).unwrap();
+            assert!(result.result.is_success());
+            db.commit(result.state);
+            let present = success && spec < SpecId::SPURIOUS_DRAGON;
+            assert_eq!(db.basic(CHILD).unwrap().is_some(), present, "{spec:?}");
+            let again = adapter.transact(tx).unwrap();
+            assert_eq!(result.result.gas_used(), again.result.gas_used());
+        }
+    }
+}
+
+#[test]
+fn call_recognizes_a_new_zero_endowment_contract_before_spurious_dragon() {
+    // CREATE with empty initcode followed by a CALL to the resulting address.
+    let create = Asm(vec![0x60, 0, 0x60, 0, 0x60, 0, CREATE]);
+    let parent = legacy_call(create, PARENT.create(1), 0, CHILD_GAS).op(STOP);
+    for spec in [SpecId::HOMESTEAD, SpecId::TANGERINE] {
+        let db = database(&[(PARENT, 0, &parent)]);
+        run_at(spec, "empty deployed destination", db, 0);
+    }
+}
+
+#[test]
+fn empty_transaction_destination_is_touched_only_before_spurious_dragon() {
+    for spec in [
+        SpecId::HOMESTEAD,
+        SpecId::TANGERINE,
+        SpecId::SPURIOUS_DRAGON,
+    ] {
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = spec)
+            .with_db(database(&[]));
+        let tx = TxEnv::builder()
+            .caller(SENDER)
+            .kind(TxKind::Call(PARENT))
+            .gas_limit(1_000_000)
+            .build()
+            .unwrap();
+        let expected = ctx.clone().build_mainnet().transact(tx.clone()).unwrap();
+        let actual = GuillotineMiniEvm::try_new(ctx)
+            .unwrap()
+            .transact(tx)
+            .unwrap();
+        assert!(actual.result.is_success() && expected.result.is_success());
+        let expected_present = expected
+            .state
+            .get(&PARENT)
+            .is_some_and(|a| !a.state_clear_aware_is_empty(spec));
+        assert_eq!(expected_present, spec < SpecId::SPURIOUS_DRAGON);
+        assert_eq!(
+            actual.state.contains_key(&PARENT),
+            expected_present,
+            "{spec:?}"
+        );
+    }
+}
+
+#[test]
+fn a_legacy_constructor_that_destroys_itself_leaves_no_empty_account() {
+    // Store CALLER SELFDESTRUCT in the last two bytes of word zero.
+    let parent = Asm(vec![
+        0x61,
+        CALLER,
+        SELFDESTRUCT,
+        0x60,
+        0,
+        MSTORE,
+        0x60,
+        2,
+        0x60,
+        30,
+        0x60,
+        0,
+        CREATE,
+        STOP,
+    ]);
+    let ctx = Context::mainnet()
+        .modify_cfg_chained(|cfg| cfg.spec = SpecId::HOMESTEAD)
+        .with_db(database(&[(PARENT, 0, &parent)]));
+    let tx = TxEnv::builder()
+        .caller(SENDER)
+        .kind(TxKind::Call(PARENT))
+        .gas_limit(1_000_000)
+        .build()
+        .unwrap();
+    let expected = ctx.clone().build_mainnet().transact(tx.clone()).unwrap();
+    let actual = GuillotineMiniEvm::try_new(ctx)
+        .unwrap()
+        .transact(tx)
+        .unwrap();
+    let created = PARENT.create(1);
+    assert!(expected.state[&created].is_selfdestructed());
+    assert!(actual.result.is_success());
+    assert_eq!(actual.state[&PARENT].info.nonce, 2);
+    assert!(!actual.state.contains_key(&created));
 }

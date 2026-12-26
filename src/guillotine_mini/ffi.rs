@@ -19,7 +19,9 @@ pub type StorageLoader = unsafe extern "C" fn(
 ) -> bool;
 
 /// Loads the 32-byte big-endian balance, nonce and code of a 20-byte address.
-/// The code must stay valid until the next call. Returns false to abort
+/// Null with length zero means absent. An existing empty account returns a
+/// non-null pointer with length zero. Code stays valid until the next call.
+/// Returns false to abort
 /// execution with a storage error.
 pub type AccountLoader = unsafe extern "C" fn(
     context: *mut std::ffi::c_void,
@@ -286,6 +288,10 @@ extern "C" {
         address_out: *mut u8,
         value_out: *mut u8,
     ) -> bool;
+
+    /// Check whether the account reported by the previous balance change
+    /// survives on a pre-Spurious Dragon fork. Pass the post-read cursor.
+    pub fn evm_legacy_touch_survives(handle: *mut EvmHandle, cursor: usize) -> bool;
 
     /// Iterate nonce changes and runtime deposits from cursor zero. Supply a
     /// 20-byte address and distinct writable outputs. An address can repeat.

@@ -75,7 +75,9 @@ assert_eq!(outcome.result.output().unwrap()[31], 42);
 The adapter returns output, execution gas, logs and changed storage slots.
 For ordinary calls it transfers value before execution and includes net
 balance changes in the successful result, even for accounts without storage
-writes. Failed calls discard the transfer. For nested `CREATE` and `CREATE2`,
+writes. Before Spurious Dragon, even a zero-value call creates a
+missing account. The first successful call pays the new-account charge and
+later calls see the account. Failed calls discard the transfer. For nested `CREATE` and `CREATE2`,
 the result includes the contract's runtime code, hash, creation flag and nonce.
 It also records nonce increments by the creating contract. Commit the state
 to retain these changes for subsequent calls. The adapter
@@ -123,7 +125,7 @@ records the upstream revisions and local changes.
 
 - C ABI error-code, log-level, async-tag, execution-outcome, gas-range, and REVM `SpecId` <-> native hardfork bijections.
 - `evm_reset` state-isolation, idempotence, loader-clearance, and cross-transaction non-interference theorems.
-- The CALL value model checks insufficient funds, self-transfers, recipient overflow, conservation and word bounds before bytecode runs. The Zig implementation is checked separately through differential tests.
+- The CALL value model checks insufficient funds, self-transfers, recipient overflow, conservation and word bounds before bytecode runs. The legacy CALL model proves that failed attempts preserve the surcharge and a successful touch prevents repeat charges. Differential tests check the Zig implementation separately.
 - EIP-2930 access-list flat buffer packing bounds (`count * 20`, `key_count * 32`) and EIP-4844 blob-hash lookup & post-reset zeroing invariants.
 
 ```sh
@@ -159,7 +161,7 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 58 theorems across 2 modules, including leading zero counts, the historical lookup window and CALL value arithmetic | `lake --dir formal build` |
+| Lean | 71 theorems across 2 modules, including leading zero counts, the historical lookup window and CALL value arithmetic | `lake --dir formal build` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 27 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |

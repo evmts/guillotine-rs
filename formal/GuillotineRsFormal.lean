@@ -844,4 +844,36 @@ theorem deposit_cursor_in_bounds (cursor size : Nat) (nonzero : 0 < cursor)
     (bound : cursor ≤ size) : cursor - 1 < size := by
   omega
 
+/-- Account existence for legacy CALL. A true entry records a successful
+    touch. A failed call leaves no entry in the surviving journal. -/
+def presentAfter (present : Bool) : List Bool → Bool
+  | [] => present
+  | touch :: rest => presentAfter (present || touch) rest
+
+def legacyCharges (present : Bool) : List Bool → Nat
+  | [] => 0
+  | touch :: rest =>
+    (if present then 0 else 25000) + legacyCharges (present || touch) rest
+
+theorem no_charge_after_touch (rest : List Bool) :
+    legacyCharges true rest = 0 := by
+  induction rest with
+  | nil => rfl
+  | cons _ _ ih => simp [legacyCharges, ih]
+
+theorem failed_then_successful_charge (failures : Nat) (rest : List Bool) :
+    legacyCharges false (List.replicate failures false ++ (true :: rest)) =
+      25000 * (failures + 1) := by
+  induction failures with
+  | zero => simp [legacyCharges, no_charge_after_touch]
+  | succ n ih =>
+    rw [List.replicate_succ, List.cons_append, legacyCharges]
+    simp only [Bool.false_or, Bool.false_eq_true, ↓reduceIte, ih]
+    omega
+
+theorem rollback_preserves_presence (present : Bool) (kept discarded : List Bool) :
+    presentAfter present ((kept ++ discarded).take kept.length) =
+      presentAfter present kept := by
+  simp
+
 end GuillotineRsFormal

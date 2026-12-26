@@ -595,7 +595,9 @@ export fn evm_set_storage_loader(
 }
 
 /// Load balance, nonce and code on demand when a call targets an account
-/// without native code state. The callback's code slice must stay valid until
+/// without native code state. A null code pointer with zero length signals a
+/// missing account. An existing account supplies a non-null pointer even for
+/// empty code. The callback's code slice must stay valid until
 /// the next callback. Pass a null callback to disable. `evm_reset` clears the loader.
 export fn evm_set_account_loader(
     handle: ?*EvmHandle,
@@ -604,7 +606,7 @@ export fn evm_set_account_loader(
         address: *const [20]u8,
         balance_out: *[32]u8,
         nonce_out: *u64,
-        code_out: *[*]const u8,
+        code_out: *?[*]const u8,
         code_len_out: *usize,
     ) callconv(.c) bool,
     context: ?*anyopaque,
@@ -1062,6 +1064,19 @@ export fn evm_next_balance_change(
         return true;
     }
     return false;
+}
+
+/// Does the last balance change identify an account still present on a
+/// pre-EIP-161 fork? A constructor can destroy its account before completion.
+export fn evm_legacy_touch_survives(handle: ?*EvmHandle, cursor: usize) bool {
+    const h = handle orelse return false;
+    const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
+    const result = ctx.result orelse return false;
+    if (!result.success or !ctx.evm.hardfork.isBefore(.SPURIOUS_DRAGON)) return false;
+    const changes = ctx.evm.account_journal.items;
+    if (cursor == 0 or cursor > changes.len) return false;
+    const change = changes[cursor - 1];
+    return change.previous == .balance and ctx.evm.balances.contains(change.address);
 }
 
 /// Iterate surviving nonce writes and code deposits. A successful deposit
