@@ -779,4 +779,23 @@ theorem clz_zero_bits (n : Nat) : leadingZeroBits (List.replicate n false) = n :
   | zero => simp [leadingZeroBits]
   | succ n ih => simp [List.replicate_succ, leadingZeroBits, ih]
 
+/-- A funded self-transfer can skip both journal writes, including at the word limit. -/
+theorem callcode_self_transfer (balance value : Nat) (funded : value ≤ balance)
+    (bound : balance < 2^256) :
+    balance - value + value = balance ∧ balance - value + value < 2^256 := by
+  rw [Nat.sub_add_cancel funded]
+  exact ⟨rfl, bound⟩
+
+/-- Constructor output is limited to 24 KiB after activation, independently of gas. -/
+def acceptsRuntime (active : Bool) (size gas : Nat) : Prop :=
+  (active = true → size ≤ 24576) ∧ size * 200 ≤ gas
+
+theorem create_before_limit (size gas : Nat) :
+    acceptsRuntime false size gas ↔ size ≤ gas / 200 := by
+  simp [acceptsRuntime, Nat.le_div_iff_mul_le]
+
+theorem create_after_limit (size gas : Nat) :
+    acceptsRuntime true size gas ↔ size ≤ min 24576 (gas / 200) := by
+  simp [acceptsRuntime, Nat.le_div_iff_mul_le, Nat.le_min]
+
 end GuillotineRsFormal

@@ -186,6 +186,17 @@ fn run_at(spec: SpecId, label: &str, db: InMemoryDB, value: u64) -> Outcome {
 }
 
 fn run_at_height(spec: SpecId, label: &str, db: InMemoryDB, value: u64, height: u64) -> Outcome {
+    run_with_limit(spec, label, db, value, height, 2_000_000)
+}
+
+fn run_with_limit(
+    spec: SpecId,
+    label: &str,
+    db: InMemoryDB,
+    value: u64,
+    height: u64,
+    limit: u64,
+) -> Outcome {
     let ctx = || {
         Context::mainnet()
             .modify_cfg_chained(|cfg| cfg.spec = spec)
@@ -199,7 +210,7 @@ fn run_at_height(spec: SpecId, label: &str, db: InMemoryDB, value: u64, height: 
         .caller(SENDER)
         .kind(TxKind::Call(PARENT))
         .value(word(value))
-        .gas_limit(2_000_000)
+        .gas_limit(limit)
         .gas_price(0)
         .build()
         .unwrap();
@@ -1310,6 +1321,130 @@ fn pre_berlin_call_access_costs() {
             let outcome = run_at(spec, &label, db, 0);
             let expected = 3 * operands + access + POST_CALL_GAS;
             assert_eq!(outcome.words, [word(expected), word(1)], "{label}");
+        }
+    }
+}
+
+/// CALL and CALLCODE check value against the executing account's balance;
+/// DELEGATECALL has no value operand and never checks it.
+#[test]
+fn callcode_value_is_bounded_by_executing_balance() {
+    const ADD: u8 = 0x01;
+    const SUB: u8 = 0x03;
+    const GAS: u8 = 0x5a;
+    const SWAP1: u8 = 0x90;
+    const VALUE: u64 = 4;
+
+    // SSTORE(1, CALLVALUE + 1), then return one zero word. The +1 keeps the
+    // write observable, and its gas constant, when CALLVALUE is zero.
+    let child = Asm::default()
+        .push(word(1))
+        .op(CALLVALUE)
+        .op(ADD)
+        .push(word(1))
+        .op(SSTORE)
+        .finish(RETURN, 1);
+
+    // (name, PARENT balance before the transaction, transaction value)
+    for (case, before, tx_value) in [
+        ("short", 3, 0),
+        ("exact", 4, 0),
+        ("funded exact", 0, 4),
+        ("funded short", 0, 3),
+    ] {
+        let available = before + tx_value;
+        for (name, op) in [
+            ("CALL", CALL),
+            ("CALLCODE", CALLCODE),
+            ("DELEGATECALL", DELEGATECALL),
+        ] {
+            let label = format!("{name} {case}");
+            let parent = Asm::default()
+                .op(GAS)
+                .call(op, CHILD, VALUE, 0)
+                .op(GAS)
+                .op(SWAP1)
+                .save(1) // success flag
+                .op(SWAP1)
+                .op(SUB)
+                .save(0) // gas before - gas after
+                .op(RETURNDATASIZE)
+                .save(2)
+                .op(SELFBALANCE)
+                .save(3)
+                .push(address_word(CHILD))
+                .op(BALANCE)
+                .save(4)
+                .finish(RETURN, 5);
+            let db = database(&[(PARENT, before, &parent), (CHILD, 0, &child)]);
+            let outcome = run(&label, db, tx_value);
+
+            let succeeds = op == DELEGATECALL || available >= VALUE;
+            // Pushes + closing GAS + cold access + value cost - stipend + child.
+            let gas = match (op, succeeds) {
+                (DELEGATECALL, _) => 14 + 2 + 2_600 + 22_119,
+                (_, true) => 17 + 2 + 2_600 + 9_000 - 2_300 + 22_119,
+                (_, false) => 17 + 2 + 2_600 + 9_000 - 2_300,
+            };
+            let moved = if op == CALL && succeeds { VALUE } else { 0 };
+            assert_eq!(
+                outcome.words,
+                [
+                    word(gas),
+                    word(u64::from(succeeds)),
+                    word(if succeeds { 32 } else { 0 }),
+                    word(available - moved),
+                    word(moved),
+                ],
+                "{label}"
+            );
+
+            let mut storage = Storage::new();
+            if succeeds {
+                let owner = if op == CALL { CHILD } else { PARENT };
+                let seen = if op == DELEGATECALL { tx_value } else { VALUE };
+                storage.insert((owner, word(1)), word(seen + 1));
+            }
+            assert_eq!(outcome.storage, storage, "{label}");
+        }
+    }
+}
+
+/// The bytecode size ceiling begins at Spurious Dragon. Use PUSH1 for
+/// zero on older forks and enough gas to pay for the full deposit.
+#[test]
+fn create_runtime_size_limit_activates_at_spurious_dragon() {
+    const PUSH1: u8 = 0x60;
+    for spec in [SpecId::TANGERINE, SpecId::SPURIOUS_DRAGON, SpecId::CANCUN] {
+        for size in [24575, 24576, 24577] {
+            // Constructor returns size bytes of zero-initialized memory.
+            let init = Asm::default().push(word(size)).op(PUSH1).op(0).op(RETURN).0;
+            let parent = Asm::default()
+                .push(U256::from_be_slice(&init))
+                .op(PUSH1)
+                .op(0)
+                .op(MSTORE)
+                .push(word(init.len() as u64))
+                .push(word(32 - init.len() as u64))
+                .op(PUSH1)
+                .op(0)
+                .op(CREATE)
+                .op(PUSH1)
+                .op(0)
+                .op(MSTORE)
+                .push(word(32))
+                .op(PUSH1)
+                .op(0)
+                .op(RETURN);
+            let label = format!("CREATE {size} at {spec:?}");
+            let db = database(&[(PARENT, 0, &parent)]);
+            let outcome = run_with_limit(spec, &label, db, 0, 0, 8_000_000);
+            let expected = if size <= 24576 || spec < SpecId::SPURIOUS_DRAGON {
+                address_word(PARENT.create(1))
+            } else {
+                U256::ZERO
+            };
+            assert_eq!(outcome.words, [expected], "{label}");
         }
     }
 }

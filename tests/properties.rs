@@ -61,6 +61,35 @@ fn run_word_program(spec: SpecId, code: Vec<u8>) -> Vec<u8> {
 
 proptest! {
     #[test]
+    fn callcode_checks_the_full_word_without_moving_funds(
+        balance in any::<[u8; 32]>(), requested in any::<[u8; 32]>(), exact in any::<bool>(),
+    ) {
+        let parent = address!("1000000000000000000000000000000000000000");
+        let balance = U256::from_be_bytes(balance);
+        let amount = if exact { balance } else { U256::from_be_bytes(requested) };
+        // CALLCODE to an empty account, then return the status and SELFBALANCE.
+        let mut code = vec![0x5f, 0x5f, 0x5f, 0x5f, 0x7f];
+        code.extend_from_slice(&amount.to_be_bytes::<32>());
+        code.extend_from_slice(&[
+            0x61, 0x12, 0x34, 0x61, 0x27, 0x10, 0xf2, 0x5f, 0x52,
+            0x47, 0x60, 0x20, 0x52, 0x60, 0x40, 0x5f, 0xf3,
+        ]);
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(parent, AccountInfo::from_balance(balance)
+            .with_code(Bytecode::new_raw(Bytes::from(code))));
+        let ctx = Context::mainnet().modify_cfg_chained(|c| c.spec = SpecId::CANCUN)
+            .modify_block_chained(|b| b.basefee = 0).with_db(db);
+        let tx = TxEnv::builder().kind(TxKind::Call(parent)).gas_limit(100_000).build().unwrap();
+        let outcome = GuillotineMiniEvm::try_new(ctx).unwrap().transact(tx).unwrap();
+        prop_assert!(outcome.result.is_success());
+        let data = outcome.result.output().unwrap();
+        prop_assert_eq!(data.len(),64);
+        prop_assert_eq!(U256::from_be_slice(&data[..32]), U256::from(u64::from(amount <= balance)));
+        prop_assert_eq!(U256::from_be_slice(&data[32..]), balance);
+        prop_assert!(outcome.state.is_empty());
+    }
+
+    #[test]
     fn clz_ignores_all_bits_below_the_first_one(
         bytes in any::<[u8;32]>(), zeros in 0usize..=256
     ) {

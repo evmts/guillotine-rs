@@ -1060,6 +1060,12 @@ pub fn Evm(comptime config: EvmConfig) type {
             const frame_caller = if (current_frame) |frame| frame.address else self.origin;
             const frame_caller_caller = if (current_frame) |frame| frame.caller else self.origin;
 
+            // CALLCODE must cover the value like CALL, but executes in the
+            // same account. A failed check returns all forwarded gas.
+            if (call_type == .CallCode and value > self.get_balance(frame_caller)) {
+                return makeFailure(self.arena.allocator(), gas);
+            }
+
             const saved = self.checkpoint() catch return makeFailure(self.arena.allocator(), gas);
 
             const execution_caller: primitives.Address = switch (call_type) {
@@ -1448,12 +1454,14 @@ pub fn Evm(comptime config: EvmConfig) type {
                 };
             }
 
-            // Reject code above the EIP-170 limit (24576 bytes) or without gas for its
+            // From Spurious Dragon, EIP-170 caps runtime code at 24576 bytes.
+            // Independently, the constructor must have gas for its
             // deposit (200 per byte). Like any exceptional halt, both consume all gas,
             // undo the frame and return no data.
             const max_code_size = 24576;
             const deposit_cost = @as(u64, @intCast(frame.output.len)) * GasConstants.CreateDataGas;
-            if (frame.output.len > max_code_size or gas_left < deposit_cost) {
+            const oversized = self.hardfork.isAtLeast(.SPURIOUS_DRAGON) and frame.output.len > max_code_size;
+            if (oversized or gas_left < deposit_cost) {
                 self.revertTo(saved);
                 return .{
                     .address = primitives.ZERO_ADDRESS,
