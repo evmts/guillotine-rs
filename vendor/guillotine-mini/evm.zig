@@ -1397,8 +1397,10 @@ pub fn Evm(comptime config: EvmConfig) type {
             const saved = try self.checkpoint();
             errdefer self.revertTo(saved);
 
-            // Set nonce of new contract to 1 (EVM spec: contracts start with nonce 1)
-            try self.setNonceWithSnapshot(new_address, 1);
+            // EIP-161 increments the new contract nonce before its constructor runs.
+            if (self.hardfork.isAtLeast(.SPURIOUS_DRAGON)) {
+                try self.setNonceWithSnapshot(new_address, 1);
+            }
 
             // EIP-6780 (Cancun): Mark account as created BEFORE execution
             // Per Python reference (interpreter.py:174): mark_account_created happens BEFORE process_message
@@ -1454,14 +1456,13 @@ pub fn Evm(comptime config: EvmConfig) type {
                 };
             }
 
-            // From Spurious Dragon, EIP-170 caps runtime code at 24576 bytes.
-            // Independently, the constructor must have gas for its
-            // deposit (200 per byte). Like any exceptional halt, both consume all gas,
-            // undo the frame and return no data.
-            const max_code_size = 24576;
+            // EIP-170 caps runtime size from Spurious Dragon. EIP-3541
+            // reserves the 0xef prefix for new deployments from London.
+            const oversized = self.hardfork.isAtLeast(.SPURIOUS_DRAGON) and frame.output.len > 24576;
+            const reserved = self.hardfork.isAtLeast(.LONDON) and frame.output.len > 0 and frame.output[0] == 0xef;
             const deposit_cost = @as(u64, @intCast(frame.output.len)) * GasConstants.CreateDataGas;
-            const oversized = self.hardfork.isAtLeast(.SPURIOUS_DRAGON) and frame.output.len > max_code_size;
-            if (oversized or gas_left < deposit_cost) {
+            const insufficient = gas_left < deposit_cost;
+            if (oversized or reserved or (insufficient and self.hardfork.isAtLeast(.HOMESTEAD))) {
                 self.revertTo(saved);
                 return .{
                     .address = primitives.ZERO_ADDRESS,
@@ -1471,13 +1472,16 @@ pub fn Evm(comptime config: EvmConfig) type {
                 };
             }
 
-            try self.setCodeWithSnapshot(new_address, try self.arena.allocator().dupe(u8, frame.output));
+            // Before EIP-2 an unpaid deposit still creates the account and
+            // keeps the constructor effects, with no code or deposit charge.
+            const runtime = if (insufficient) &[_]u8{} else frame.output;
+            try self.setCodeWithSnapshot(new_address, try self.arena.allocator().dupe(u8, runtime));
 
             // Per EIP-1014, a successful creation returns no data.
             return .{
                 .address = new_address,
                 .success = true,
-                .gas_left = gas_left - deposit_cost,
+                .gas_left = if (insufficient) gas_left else gas_left - deposit_cost,
                 .output = &[_]u8{},
             };
         }

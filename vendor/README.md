@@ -25,7 +25,9 @@
   The adapter enables CLZ from Osaka, selects legacy CALL, SLOAD and EXP
   costs by fork, and accounts for the Istanbul and Berlin storage refunds.
   CALLCODE checks the executing balance without moving funds. The runtime
-  code size ceiling applies to deployments from Spurious Dragon onward.
+  code size ceiling and initial nonce of one apply from Spurious Dragon.
+  Frontier preserves constructor effects on an unpaid code deposit. From
+  London, deploying runtime code with a leading 0xef fails and rolls back.
 - `primitives/` contains the Zig primitives, crypto and precompile modules and
   the curve wrappers from [Voltaire
   9fedbe3](https://github.com/evmts/voltaire/tree/9fedbe3e45e098fd0d9f47d3c336e9b2a4c5f402).

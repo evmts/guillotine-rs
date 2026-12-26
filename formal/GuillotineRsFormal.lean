@@ -786,7 +786,7 @@ theorem callcode_self_transfer (balance value : Nat) (funded : value ≤ balance
   rw [Nat.sub_add_cancel funded]
   exact ⟨rfl, bound⟩
 
-/-- Constructor output is limited to 24 KiB after activation, independently of gas. -/
+/-- Size and funding conditions for depositing all bytes, before the prefix check. -/
 def acceptsRuntime (active : Bool) (size gas : Nat) : Prop :=
   (active = true → size ≤ 24576) ∧ size * 200 ≤ gas
 
@@ -797,5 +797,30 @@ theorem create_before_limit (size gas : Nat) :
 theorem create_after_limit (size gas : Nat) :
     acceptsRuntime true size gas ↔ size ≤ min 24576 (gas / 200) := by
   simp [acceptsRuntime, Nat.le_div_iff_mul_le, Nat.le_min]
+
+/-- A successful constructor returns its deployed size and remaining gas.
+    Model the deposit stage after a separate size check. -/
+def depositResult (homestead london : Bool) (runtime : List UInt8) (gas : Nat) :
+    Option (Nat × Nat) :=
+  if london = true ∧ runtime.head? = some 239 then none
+  else if gas < runtime.length * 200 then
+    if homestead then none else some (0, gas)
+  else some (runtime.length, gas - runtime.length * 200)
+
+theorem frontier_keeps_gas (code : List UInt8) (gas : Nat) (h : gas < code.length * 200) :
+    depositResult false false code gas = some (0, gas) := by
+  simp [depositResult, h]
+
+theorem homestead_rejects_unpaid (code : List UInt8) (gas : Nat) (h : gas < code.length * 200) :
+    depositResult true false code gas = none := by
+  simp [depositResult, h]
+
+theorem london_rejects_reserved (rest : List UInt8) (gas : Nat) :
+    depositResult true true (239 :: rest) gas = none := by
+  simp [depositResult]
+
+theorem empty_runtime_free (homestead london : Bool) (gas : Nat) :
+    depositResult homestead london [] gas = some (0, gas) := by
+  simp [depositResult]
 
 end GuillotineRsFormal

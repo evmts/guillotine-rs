@@ -1448,3 +1448,154 @@ fn create_runtime_size_limit_activates_at_spurious_dragon() {
         }
     }
 }
+
+/// Deploy a small constructor on a pre-PUSH0 fork. Return the address
+/// and the size actually deposited at that address.
+fn probe_creation(init: &[u8], opcode: u8, value: u8) -> Asm {
+    const PUSH1: u8 = 0x60;
+    const DUP1: u8 = 0x80;
+    const EXTCODESIZE: u8 = 0x3b;
+    assert!(init.len() < 32);
+    let mut parent = Asm::default()
+        .push(U256::from_be_slice(init))
+        .op(PUSH1)
+        .op(0)
+        .op(MSTORE);
+    if opcode == CREATE2 {
+        parent = parent.push(word(9));
+    }
+    parent
+        .push(word(init.len() as u64))
+        .push(word(32 - init.len() as u64))
+        .op(PUSH1)
+        .op(value)
+        .op(opcode)
+        .op(DUP1)
+        .op(PUSH1)
+        .op(0)
+        .op(MSTORE)
+        .op(EXTCODESIZE)
+        .save(1)
+        .push(word(64))
+        .op(PUSH1)
+        .op(0)
+        .op(RETURN)
+}
+
+#[test]
+fn frontier_insufficient_code_deposit_keeps_the_empty_account() {
+    // RETURN(0,1024) requires 204800 gas for deposit alone.
+    let init = [0x61, 0x04, 0x00, 0x60, 0, RETURN];
+    let parent = probe_creation(&init, CREATE, 1);
+    for (spec, limit, created, size) in [
+        (SpecId::FRONTIER, 150_000, true, 0),
+        (SpecId::FRONTIER, 400_000, true, 1024),
+        (SpecId::HOMESTEAD, 400_000, true, 1024),
+        (SpecId::TANGERINE, 150_000, false, 0),
+        (SpecId::TANGERINE, 400_000, true, 1024),
+    ] {
+        let label = format!("CREATE deposit {spec:?} limit {limit}");
+        let outcome = run_with_limit(spec, &label, database(&[(PARENT, 5, &parent)]), 0, 0, limit);
+        let expected = if created {
+            address_word(PARENT.create(1))
+        } else {
+            U256::ZERO
+        };
+        assert_eq!(outcome.words, [expected, word(size)], "{label}");
+    }
+}
+
+#[test]
+fn london_reserved_code_prefix_reverts_constructor_side_effects() {
+    const PUSH1: u8 = 0x60;
+    for spec in [SpecId::BERLIN, SpecId::LONDON, SpecId::CANCUN] {
+        for opcode in [CREATE, CREATE2] {
+            for prefix in [0xee, 0xef, 0xf0] {
+                // Write slot 1, emit a log, then return one byte of runtime code.
+                let init = [
+                    PUSH1, 7, PUSH1, 1, SSTORE, PUSH1, 0, PUSH1, 0, LOG0, PUSH1, prefix, PUSH1, 0,
+                    MSTORE, PUSH1, 1, PUSH1, 31, RETURN,
+                ];
+                let parent = probe_creation(&init, opcode, 1);
+                let label = format!("deposit {prefix:x} via {opcode:x} at {spec:?}");
+                let result = run_at(spec, &label, database(&[(PARENT, 5, &parent)]), 0);
+                let rejected = spec >= SpecId::LONDON && prefix == 0xef;
+                assert_eq!(result.words[0].is_zero(), rejected, "{label}");
+                assert_eq!(result.words[1], word(u64::from(!rejected)), "{label}");
+                assert_eq!(result.storage.is_empty(), rejected, "{label}");
+            }
+        }
+    }
+}
+
+#[test]
+fn homestead_deposit_failure_undoes_constructor_storage() {
+    // Before EIP-150 the child can consume all remaining gas. End on
+    // CREATE so that even the failing parent path needs no further gas.
+    let init = [0x60, 7, 0x60, 1, SSTORE, 0x61, 4, 0, 0x60, 0, RETURN];
+    let parent = Asm::default()
+        .push(U256::from_be_slice(&init))
+        .op(0x60)
+        .op(0)
+        .op(MSTORE)
+        .push(word(init.len() as u64))
+        .push(word(32 - init.len() as u64))
+        .push(word(1))
+        .op(CREATE);
+    for spec in [SpecId::FRONTIER, SpecId::HOMESTEAD] {
+        let outcome = run_with_limit(
+            spec,
+            "deposit rollback",
+            database(&[(PARENT, 5, &parent)]),
+            0,
+            0,
+            100_000,
+        );
+        assert_eq!(outcome.storage.is_empty(), spec == SpecId::HOMESTEAD);
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn runtime_prefix_checks_only_the_first_deployed_byte(
+        prefix in proptest::prop_oneof![proptest::strategy::Just(0xefu8), proptest::prelude::any::<u8>()],
+        suffix in proptest::prelude::any::<u8>(), len in 0u8..=2,
+        modern in proptest::prelude::any::<bool>(), salted in proptest::prelude::any::<bool>()
+    ) {
+        let spec = if modern { SpecId::LONDON } else { SpecId::BERLIN };
+        let opcode = if salted { CREATE2 } else { CREATE };
+        let init = [0x61, prefix, suffix, 0x60, 0, MSTORE, 0x60, len, 0x60, 30, RETURN];
+        let parent = probe_creation(&init,opcode,0);
+        let outcome = run_at(spec,"prefix",database(&[(PARENT,0,&parent)]),0);
+        let rejected = modern && len != 0 && prefix == 0xef;
+        proptest::prop_assert_eq!(outcome.words[0].is_zero(), rejected);
+        proptest::prop_assert_eq!(outcome.words[1], word(if rejected { 0 } else { len.into() }));
+    }
+}
+
+#[test]
+fn first_child_of_a_new_constructor_uses_the_fork_initial_nonce() {
+    // CREATE(0,0,0), store the returned address in slot 1, then request
+    // 1024 bytes of runtime code. Frontier keeps this write even if unpaid.
+    let init = [
+        0x60, 0, 0x60, 0, 0x60, 0, CREATE, 0x60, 1, SSTORE, 0x61, 4, 0, 0x60, 0, RETURN,
+    ];
+    let parent = probe_creation(&init, CREATE, 1);
+    let outer = PARENT.create(1);
+    for (spec, limit, nonce, size) in [
+        (SpecId::FRONTIER, 150_000, 0, 0),
+        (SpecId::HOMESTEAD, 400_000, 0, 1024),
+        (SpecId::TANGERINE, 400_000, 0, 1024),
+        (SpecId::SPURIOUS_DRAGON, 400_000, 1, 1024),
+        (SpecId::CANCUN, 400_000, 1, 1024),
+    ] {
+        let label = format!("constructor nonce at {spec:?}");
+        let outcome = run_with_limit(spec, &label, database(&[(PARENT, 5, &parent)]), 0, 0, limit);
+        assert_eq!(outcome.words, [address_word(outer), word(size)], "{label}");
+        assert_eq!(
+            outcome.storage[&(outer, word(1))],
+            address_word(outer.create(nonce)),
+            "{label}"
+        );
+    }
+}
