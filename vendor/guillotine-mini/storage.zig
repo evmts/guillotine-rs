@@ -26,6 +26,8 @@ pub const StorageLoader = struct {
 pub const Storage = struct {
     /// Persistent storage (current transaction state)
     storage: std.AutoHashMap(StorageSlotKey, u256),
+    /// Contracts whose storage starts empty, independent of the database.
+    fresh: std.AutoHashMap([20]u8, void),
     /// Original storage values (snapshot at transaction start)
     original_storage: std.AutoHashMap(StorageSlotKey, u256),
     /// Transient storage (EIP-1153, cleared at transaction boundaries)
@@ -47,6 +49,7 @@ pub const Storage = struct {
         return Storage{
             .storage = std.AutoHashMap(StorageSlotKey, u256).init(allocator),
             .original_storage = std.AutoHashMap(StorageSlotKey, u256).init(allocator),
+            .fresh = std.AutoHashMap([20]u8, void).init(allocator),
             .transient = std.AutoHashMap(StorageSlotKey, u256).init(allocator),
             .host = h,
             .storage_injector = injector,
@@ -59,6 +62,7 @@ pub const Storage = struct {
     /// Read the current value from `storage`, loading and caching a missing slot.
     fn loadCurrent(self: *Storage, key: StorageSlotKey) !u256 {
         if (self.storage.get(key)) |value| return value;
+        if (self.fresh.contains(key.address)) return 0;
         const loader = self.loader orelse return 0;
         var slot_bytes: [32]u8 = undefined;
         std.mem.writeInt(u256, &slot_bytes, key.slot, .big);

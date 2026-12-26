@@ -1064,6 +1064,56 @@ export fn evm_next_balance_change(
     return false;
 }
 
+/// Iterate surviving nonce writes and code deposits. A successful deposit
+/// (including empty runtime code) marks a new contract. Reverted writes have
+/// already been popped, and deleted contracts no longer have a code entry.
+export fn evm_next_contract_change(
+    handle: ?*EvmHandle,
+    cursor: *usize,
+    address_out: [*]u8,
+    nonce_out: *u64,
+    deployed_out: *bool,
+    code_len_out: *usize,
+) bool {
+    const h = handle orelse return false;
+    const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
+    const result = ctx.result orelse return false;
+    if (!result.success) return false;
+    const changes = ctx.evm.account_journal.items;
+    while (cursor.* < changes.len) {
+        const change = changes[cursor.*];
+        cursor.* += 1;
+        if (change.previous == .balance) continue;
+        const code = ctx.evm.code.get(change.address) orelse continue;
+        @memcpy(address_out[0..20], &change.address.bytes);
+        nonce_out.* = ctx.evm.getNonce(change.address);
+        deployed_out.* = change.previous == .code;
+        code_len_out.* = if (deployed_out.*) code.len else 0;
+        return true;
+    }
+    return false;
+}
+
+/// Copy the exact runtime bytes of the deposit just reported by the iterator.
+export fn evm_copy_deployed_code(
+    handle: ?*EvmHandle,
+    cursor: usize,
+    buffer: [*]u8,
+    buffer_len: usize,
+) bool {
+    const h = handle orelse return false;
+    const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
+    const result = ctx.result orelse return false;
+    const changes = ctx.evm.account_journal.items;
+    if (!result.success or cursor == 0 or cursor > changes.len) return false;
+    const change = changes[cursor - 1];
+    if (change.previous != .code) return false;
+    const code = ctx.evm.code.get(change.address) orelse return false;
+    if (code.len != buffer_len) return false;
+    if (code.len != 0) @memcpy(buffer[0..code.len], code);
+    return true;
+}
+
 /// Get number of storage slots written during execution
 export fn evm_get_storage_change_count(handle: ?*EvmHandle) usize {
     if (handle) |h| {

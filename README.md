@@ -75,7 +75,10 @@ assert_eq!(outcome.result.output().unwrap()[31], 42);
 The adapter returns output, execution gas, logs and changed storage slots.
 For ordinary calls it transfers value before execution and includes net
 balance changes in the successful result, even for accounts without storage
-writes. Failed calls discard the transfer. The adapter
+writes. Failed calls discard the transfer. For nested `CREATE` and `CREATE2`,
+the result includes the contract's runtime code, hash, creation flag and nonce.
+It also records nonce increments by the creating contract. Commit the state
+to retain these changes for subsequent calls. The adapter
 exposes the effective transaction price through `GASPRICE`, forwards EIP-2930
 access lists and EIP-4844 blob versioned hashes, reads the
 caller and destination from the REVM database, and loads storage slots
@@ -85,7 +88,7 @@ instructions can read an external account without a prior call to it.
 on demand. At height 256 the oldest eligible block is genesis. Other heights
 outside the history window return zero without touching the database.
 Use REVM itself for full transaction
-validation, fee and nonce accounting, contract creation, and complete state
+validation, sender fee and nonce accounting, top-level creation, and complete state
 access. Remaining parity items (top-level contract creation, full transaction
 accounting, and custom native configuration) are tracked in
 [#2](https://github.com/evmts/guillotine-rs/issues/2).

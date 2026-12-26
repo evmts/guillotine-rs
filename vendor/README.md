@@ -10,7 +10,9 @@
   participants from Berlin onward, set the effective gas price via `evm_set_gas_price`, report storage
   writes and execution status, apply top-level call value in both native
   execution paths, restore failed transactions and expose final balances
-  through `evm_next_balance_change`, load absent storage slots
+  through `evm_next_balance_change`, return nested deployments and factory
+  nonces through `evm_next_contract_change` and `evm_copy_deployed_code`,
+  load absent storage slots
   through `evm_set_storage_loader`, load missing account data for nested calls
   and external balance, code size and code copy operations through
   `evm_set_account_loader`, look up recent block hashes through

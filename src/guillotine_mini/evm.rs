@@ -4,13 +4,13 @@
 //! REVM's Database trait for state management.
 //!
 //! The adapter executes calls and returns native execution gas, output, logs,
-//! changed balances and changed storage slots. It forwards EIP-2930 access lists and EIP-4844
+//! changed balances, storage slots and nested deployments. It forwards EIP-2930 access lists and EIP-4844
 //! blob versioned hashes, seeds caller and destination account data, loads each
 //! nested call target's balance, nonce and code from the database when
 //! execution first calls it, and loads each storage slot when execution first
 //! reads it.
 //!
-//! Complete transaction accounting, contract creation, and native configuration
+//! Complete transaction accounting, top-level contract creation, and native configuration
 //! are tracked in [issue #2](https://github.com/evmts/guillotine-rs/issues/2).
 //!
 //! # Examples
@@ -63,7 +63,7 @@ use revm::{
     },
     database_interface::Database,
     primitives::{hardfork::SpecId, Address, Bytes, Log as RevmLog, LogData, TxKind, B256, U256},
-    state::{Account, EvmState, EvmStorageSlot},
+    state::{Account, Bytecode, EvmState, EvmStorageSlot},
 };
 
 /// REVM-compatible EVM using guillotine-mini as the execution engine
@@ -134,7 +134,8 @@ where
 
     /// Execute a call using the current database and block context.
     ///
-    /// The result includes changed balances and storage slots. The caller chooses whether
+    /// The result includes changed balances, storage, nested deployments
+    /// and the nonces spent by contract factories. The caller chooses whether
     /// to commit the changes to its database. A native execution failure with
     /// a result is mapped to a REVM revert.
     ///
@@ -481,6 +482,9 @@ where
                     }
                 }
             }
+            if matches!(tx.kind, TxKind::Call(_)) {
+                Self::merge_contract_changes(self.handle, db, &mut state)?;
+            }
             for index in 0..change_count {
                 let mut addr_bytes = [0; 20];
                 let mut slot_bytes = [0; 32];
@@ -499,7 +503,13 @@ where
                 let addr = types::address_from_bytes(&addr_bytes);
                 let slot = types::u256_from_be_bytes(&slot_bytes);
                 let value = types::u256_from_be_bytes(&value_bytes);
-                let original = db.storage(addr, slot).map_err(EvmAdapterError::Db)?;
+                // Committing a created account clears its prior storage. A
+                // constructor write equal to a stale database slot is still new.
+                let original = if state.get(&addr).is_some_and(Account::is_created) {
+                    U256::ZERO
+                } else {
+                    db.storage(addr, slot).map_err(EvmAdapterError::Db)?
+                };
                 if original == value {
                     continue;
                 }
@@ -521,6 +531,64 @@ where
         }
 
         Ok(ResultAndState { result, state })
+    }
+
+    /// Merge journaled metadata without replacing any successful transfers.
+    /// A failed constructor can still leave its factory's nonce increment.
+    fn merge_contract_changes(
+        handle: *mut ffi::EvmHandle,
+        db: &mut DB,
+        state: &mut EvmState,
+    ) -> Result<(), EvmAdapterError<DB::Error>> {
+        let mut cursor = 0;
+        let mut address = [0; 20];
+        let mut nonce = 0;
+        let mut deployed = false;
+        let mut len = 0;
+        // SAFETY: transact owns the live handle throughout this read. Outputs
+        // are separate writable scalars and a full 20-byte address.
+        while unsafe {
+            ffi::evm_next_contract_change(
+                handle,
+                &mut cursor,
+                address.as_mut_ptr(),
+                &mut nonce,
+                &mut deployed,
+                &mut len,
+            )
+        } {
+            let addr = types::address_from_bytes(&address);
+            let account = match state.entry(addr) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let info = db
+                        .basic(addr)
+                        .map_err(EvmAdapterError::Db)?
+                        .unwrap_or_default();
+                    entry.insert(Account::from(info))
+                }
+            };
+            account.mark_touch();
+            account.info.nonce = nonce;
+            if deployed {
+                let mut runtime = vec![0; len];
+                // SAFETY: the cursor still refers to this deposit. Zig checks
+                // the exact buffer length before copying. No native borrow escapes.
+                if len != 0
+                    && !unsafe {
+                        ffi::evm_copy_deployed_code(handle, cursor, runtime.as_mut_ptr(), len)
+                    }
+                {
+                    return Err(EvmAdapterError::Ffi("evm_copy_deployed_code"));
+                }
+                // Pre-London runtime can begin with 0xef and must remain legacy code.
+                let code = Bytecode::new_legacy(runtime.into());
+                account.info.code_hash = code.hash_slow();
+                account.info.code = Some(code);
+                account.mark_created();
+            }
+        }
+        Ok(())
     }
 }
 

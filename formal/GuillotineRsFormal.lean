@@ -823,4 +823,25 @@ theorem empty_runtime_free (homestead london : Bool) (gas : Nat) :
     depositResult homestead london [] gas = some (0, gas) := by
   simp [depositResult]
 
+/-- A surviving nonce write leaves the deployment flag alone. Only a
+    surviving runtime deposit (which may be empty) changes the flag. -/
+def deploymentSeen (seen : Bool) : List Bool → Bool
+  | [] => seen
+  | deposit :: tail => deploymentSeen (seen || deposit) tail
+
+theorem deployment_iff_deposit (seen : Bool) (entries : List Bool) :
+    deploymentSeen seen entries = true ↔ seen = true ∨ true ∈ entries := by
+  induction entries generalizing seen with
+  | nil => simp [deploymentSeen]
+  | cons deposit tail ih =>
+    cases deposit <;> simp [deploymentSeen, ih]
+
+theorem rolled_back_deposits_ignored (live discarded : List Bool) :
+    deploymentSeen false ((live ++ discarded).take live.length) = deploymentSeen false live := by
+  simp
+
+theorem deposit_cursor_in_bounds (cursor size : Nat) (nonzero : 0 < cursor)
+    (bound : cursor ≤ size) : cursor - 1 < size := by
+  omega
+
 end GuillotineRsFormal

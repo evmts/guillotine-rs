@@ -287,6 +287,27 @@ extern "C" {
         value_out: *mut u8,
     ) -> bool;
 
+    /// Iterate nonce changes and runtime deposits from cursor zero. Supply a
+    /// 20-byte address and distinct writable outputs. An address can repeat.
+    /// Only deposits set deployed_out, including those with an empty runtime.
+    pub fn evm_next_contract_change(
+        handle: *mut EvmHandle,
+        cursor: *mut usize,
+        address_out: *mut u8,
+        nonce_out: *mut u64,
+        deployed_out: *mut bool,
+        code_len_out: *mut usize,
+    ) -> bool;
+
+    /// Pass the post-deposit cursor and an exact-size writable buffer before
+    /// resetting or changing the handle. Returns false on a mismatched entry.
+    pub fn evm_copy_deployed_code(
+        handle: *mut EvmHandle,
+        cursor: usize,
+        buffer: *mut u8,
+        buffer_len: usize,
+    ) -> bool;
+
     /// Get number of storage changes (entries present in storage map)
     pub fn evm_get_storage_change_count(handle: *mut EvmHandle) -> usize;
 

@@ -311,6 +311,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             selfdestructed_accounts: std.AutoHashMap(primitives.Address, void),
             storage: std.AutoHashMap(StorageKey, u256),
             original_storage: std.AutoHashMap(StorageKey, u256),
+            fresh_storage: std.AutoHashMap([20]u8, void),
             transient: std.AutoHashMap(StorageKey, u256),
         };
 
@@ -333,6 +334,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 .selfdestructed_accounts = try self.selfdestructed_accounts.clone(),
                 .storage = slots,
                 .original_storage = try self.storage.original_storage.clone(),
+                .fresh_storage = try self.storage.fresh.clone(),
                 .transient = try self.storage.transient.clone(),
             };
         }
@@ -385,6 +387,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             }
             self.storage.storage = saved.storage;
             self.storage.original_storage = saved.original_storage;
+            self.storage.fresh = saved.fresh_storage;
             self.storage.transient = saved.transient;
         }
 
@@ -1396,6 +1399,24 @@ pub fn Evm(comptime config: EvmConfig) type {
             // The caller's nonce and the warm address outlive a failed creation.
             const saved = try self.checkpoint();
             errdefer self.revertTo(saved);
+
+            // Start a fresh storage namespace. Iterate the checkpoint and
+            // remove from the live map so no active iterator is invalidated.
+            if (self.host == null and self.storage.storage_injector == null) {
+                if (self.storage.loader != null) try self.storage.fresh.put(new_address.bytes, {});
+                var slots = saved.storage.keyIterator();
+                while (slots.next()) |key| {
+                    if (std.mem.eql(u8, &key.address, &new_address.bytes)) {
+                        _ = self.storage.storage.remove(key.*);
+                    }
+                }
+                var originals = saved.original_storage.keyIterator();
+                while (originals.next()) |key| {
+                    if (std.mem.eql(u8, &key.address, &new_address.bytes)) {
+                        _ = self.storage.original_storage.remove(key.*);
+                    }
+                }
+            }
 
             // EIP-161 increments the new contract nonce before its constructor runs.
             if (self.hardfork.isAtLeast(.SPURIOUS_DRAGON)) {
