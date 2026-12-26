@@ -11,6 +11,21 @@ pub fn Handlers(FrameType: type) type {
     const CallParams = FrameType.EvmType.CallParams;
 
     return struct {
+        /// CALL and SELFDESTRUCT consult an already loaded destination.
+        /// Before EIP-161 a present empty account counts as existing. After
+        /// that fork a zero-value transfer never incurs the surcharge.
+        fn chargesNewAccount(evm: *FrameType.EvmType, target: Address, value: u256) bool {
+            const legacy = evm.hardfork.isBefore(.SPURIOUS_DRAGON);
+            if (!legacy and value == 0) return false;
+            if (evm.host) |h| {
+                return h.getBalance(target) == 0 and h.getNonce(target) == 0 and h.getCode(target).len == 0;
+            }
+            if (legacy) return !evm.balances.contains(target);
+            // Inspect stored code, not the code a delegation would execute.
+            return evm.get_balance(target) == 0 and evm.getNonce(target) == 0 and
+                (if (evm.code.get(target)) |code| code.len == 0 else true);
+        }
+
         /// EIP-150 raised the flat call cost. From Berlin on the access
         /// list manager charges the full warm or cold account access cost.
         fn flatCallCost(fork: primitives.Hardfork) u64 {
@@ -153,18 +168,7 @@ pub fn Handlers(FrameType: type) type {
             const legacy = evm.hardfork.isBefore(.SPURIOUS_DRAGON);
             if (legacy or value_arg > 0) {
                 try evm.loadAccount(call_address);
-                // Before EIP-161 charge for absence, even on a zero-value
-                // call. Afterwards only a transfer to an empty account pays.
-                // Use stored code, not the code a delegation would execute.
-                // A precompile can also be absent from the database.
-                const exists = if (evm.host) |h|
-                    h.getBalance(call_address) != 0 or h.getNonce(call_address) != 0 or h.getCode(call_address).len != 0
-                else if (legacy)
-                    evm.balances.contains(call_address)
-                else
-                    evm.get_balance(call_address) != 0 or evm.getNonce(call_address) != 0 or
-                        (if (evm.code.get(call_address)) |code| code.len != 0 else false);
-                if (!exists) gas_cost += GasConstants.CallNewAccountGas;
+                if (chargesNewAccount(evm, call_address, value_arg)) gas_cost += GasConstants.CallNewAccountGas;
             }
             // EIP-2929 (Berlin+): access target account (warm/cold)
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+
@@ -766,7 +770,7 @@ pub fn Handlers(FrameType: type) type {
             // Calculate gas cost (EIP-6780/Berlin)
             // Base: 5000 gas
             // +2600 if beneficiary is cold (EIP-2929/Berlin)
-            // +25000 if beneficiary doesn't exist and we have balance
+            // +25000 for a new account under the active fork rules
             var gas_cost = frame.selfdestructGasCost();
 
             // EIP-2929 (Berlin): Check if beneficiary is warm, add cold access cost if needed
@@ -790,25 +794,13 @@ pub fn Handlers(FrameType: type) type {
             else
                 evm_ptr.balances.get(frame.address) orelse 0;
 
-            // Check if beneficiary is alive (has code, balance, or nonce)
-            // Add new account cost if not alive and we have balance
-            if (self_balance > 0) {
-                const beneficiary_is_alive = blk: {
-                    if (evm_ptr.host) |h| {
-                        const has_balance = h.getBalance(beneficiary) > 0;
-                        const has_code = h.getCode(beneficiary).len > 0;
-                        const has_nonce = h.getNonce(beneficiary) > 0;
-                        break :blk has_balance or has_code or has_nonce;
-                    } else {
-                        const has_balance = (evm_ptr.balances.get(beneficiary) orelse 0) > 0;
-                        const has_code = if (evm_ptr.code.get(beneficiary)) |code| code.len > 0 else false;
-                        const has_nonce = (evm_ptr.nonces.get(beneficiary) orelse 0) > 0;
-                        break :blk has_balance or has_code or has_nonce;
-                    }
-                };
-                if (!beneficiary_is_alive) {
-                    gas_cost += GasConstants.CallNewAccountGas; // +25000 for creating new account
-                }
+            // Even a zero-value transfer reads and writes the existing balance.
+            // Loading the account leaves prior writes in this transaction intact.
+            try evm_ptr.loadAccount(beneficiary);
+            if (frame.hardfork.isAtLeast(.TANGERINE_WHISTLE) and
+                chargesNewAccount(evm_ptr, beneficiary, self_balance))
+            {
+                gas_cost += GasConstants.CallNewAccountGas;
             }
 
             try frame.consumeGas(gas_cost);

@@ -876,4 +876,40 @@ theorem rollback_preserves_presence (present : Bool) (kept discarded : List Bool
       presentAfter present kept := by
   simp
 
+/-- Model the beneficiary surcharge separately from the opcode and cold access costs. -/
+inductive DestructEra where
+  | original
+  | tangerine
+  | spuriousOrLater
+
+def beneficiaryCharge (era : DestructEra) (present empty : Bool) (sent : Nat) : Nat :=
+  match era with
+  | .original => 0
+  | .tangerine => if present then 0 else 25000
+  | .spuriousOrLater => if sent > 0 ∧ empty then 25000 else 0
+
+theorem funded_beneficiary_no_surcharge (era : DestructEra) (sent : Nat) :
+    beneficiaryCharge era true false sent = 0 := by
+  cases era <;> simp [beneficiaryCharge]
+
+theorem zero_value_missing_charge (era : DestructEra) :
+    beneficiaryCharge era false true 0 = 25000 ↔ era = .tangerine := by
+  cases era <;> simp [beneficiaryCharge]
+
+theorem empty_existing_charge (era : DestructEra) (sent : Nat) :
+    beneficiaryCharge era true true sent = 25000 ↔
+      era = .spuriousOrLater ∧ sent > 0 := by
+  cases era <;> simp [beneficiaryCharge]
+  omega
+
+/-- Successful payouts to a distinct beneficiary use its latest balance.
+    Natural-number totals model transfers within the representable supply. -/
+def payBeneficiary (stored : Nat) (loaded : Option Nat) (sent : Nat) : Nat :=
+  loaded.getD stored + sent
+
+theorem successive_beneficiary_payments (stored first second : Nat) :
+    payBeneficiary stored (some (payBeneficiary stored none first)) second =
+      stored + (first + second) := by
+  simp [payBeneficiary, Nat.add_assoc]
+
 end GuillotineRsFormal

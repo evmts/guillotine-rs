@@ -1856,3 +1856,48 @@ fn a_legacy_constructor_that_destroys_itself_leaves_no_empty_account() {
     assert_eq!(actual.state[&PARENT].info.nonce, 2);
     assert!(!actual.state.contains_key(&created));
 }
+
+#[test]
+fn selfdestruct_preserves_an_unseen_beneficiary_balance() {
+    let parent = Asm::default().push(address_word(CHILD)).op(SELFDESTRUCT);
+    let db = database(&[(PARENT, 7, &parent), (CHILD, 11, &Asm::default())]);
+    run_at(SpecId::CANCUN, "first transfer", db, 0);
+}
+
+#[test]
+fn selfdestruct_checks_code_before_charging_for_an_empty_balance() {
+    let parent = Asm::default().push(address_word(CHILD)).op(SELFDESTRUCT);
+    let receiver = Asm::default().op(STOP);
+    let mut db = database(&[(PARENT, 7, &parent)]);
+    db.insert_account_info(
+        CHILD,
+        AccountInfo::default().with_code(Bytecode::new_raw(receiver.0.into())),
+    );
+    run_at(SpecId::CANCUN, "code only", db, 0);
+}
+
+#[test]
+fn selfdestruct_recognizes_a_nonce_only_beneficiary() {
+    let parent = Asm::default().push(address_word(CHILD)).op(SELFDESTRUCT);
+    let db = database(&[(PARENT, 7, &parent), (CHILD, 0, &Asm::default())]);
+    run_at(SpecId::CANCUN, "nonce only", db, 0);
+}
+
+proptest::proptest! {
+    #[test]
+    fn selfdestruct_accumulates_payments_in_one_frame(
+        initial in 0u64..=u32::MAX as u64,
+        first in 0u64..=u32::MAX as u64,
+        second in 0u64..=u32::MAX as u64,
+    ) {
+        let child = Asm::default().push(address_word(GRANDCHILD)).op(SELFDESTRUCT);
+        let parent = Asm::default()
+            .call(CALL, CHILD, first, 0).save(0)
+            .call(CALL, CHILD, second, 0).save(1)
+            .push(address_word(GRANDCHILD)).op(BALANCE).save(2)
+            .finish(RETURN, 3);
+        let db = database(&[(PARENT, first + second, &parent), (CHILD, 0, &child), (GRANDCHILD, initial, &Asm::default())]);
+        let result = run("repeated beneficiary", db, 0);
+        proptest::prop_assert_eq!(result.words, vec![word(1), word(1), word(initial + first + second)]);
+    }
+}

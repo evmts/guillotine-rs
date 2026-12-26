@@ -1602,3 +1602,107 @@ fn fork_gas_berlin_restore() {
     check_legacy_storage(SpecId::BERLIN, 1, &[0, 1], 5_100, 2_800);
     check_legacy_storage(SpecId::BERLIN, 0, &[1, 0], 22_200, 19_900);
 }
+
+/// The adapter reports execution gas before refunds. Compare against the
+/// same transaction in REVM with the intrinsic cost and refund removed.
+fn check_beneficiary(spec: SpecId, sent: u64, initial: Option<u64>) {
+    use revm::{context::result::ExecutionResult, ExecuteEvm, MainBuilder};
+    let mut db = InMemoryDB::default();
+    let mut code = vec![0x73];
+    code.extend_from_slice(SECOND_SENDER.as_slice());
+    code.push(0xff);
+    db.insert_account_info(
+        CONTRACT,
+        AccountInfo::from_balance(U256::from(sent)).with_code(Bytecode::new_raw(code.into())),
+    );
+    if let Some(balance) = initial {
+        db.insert_account_info(
+            SECOND_SENDER,
+            AccountInfo::from_balance(U256::from(balance)),
+        );
+    }
+    let context = || {
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = spec)
+            .modify_block_chained(|block| block.basefee = 0)
+            .with_db(db.clone())
+    };
+    let tx = TxEnv::builder()
+        .caller(FIRST_SENDER)
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .gas_price(0)
+        .build()
+        .unwrap();
+    let expected = context().build_mainnet().transact(tx.clone()).unwrap();
+    let mut tx = tx;
+    tx.gas_limit -= 21_000;
+    let actual = GuillotineMiniEvm::try_new(context())
+        .unwrap()
+        .transact(tx)
+        .unwrap();
+    let case = format!("{spec:?}, sent={sent}, initial={initial:?}");
+    let ExecutionResult::Success {
+        gas_used,
+        gas_refunded,
+        ..
+    } = expected.result
+    else {
+        panic!("{case}: reference execution failed");
+    };
+    assert!(actual.result.is_success(), "{case}");
+    let before = U256::from(initial.unwrap_or_default());
+    let balance = |state: &revm::state::EvmState| {
+        state.get(&SECOND_SENDER).map_or(before, |a| a.info.balance)
+    };
+    assert_eq!(
+        balance(&expected.state),
+        before + U256::from(sent),
+        "{case}"
+    );
+    assert_eq!(balance(&actual.state), balance(&expected.state), "{case}");
+    assert_eq!(
+        actual.result.gas_used(),
+        gas_used + gas_refunded - 21_000,
+        "{case}"
+    );
+}
+
+#[test]
+fn selfdestruct_transfers_to_an_existing_balance() {
+    for spec in [
+        SpecId::FRONTIER,
+        SpecId::TANGERINE,
+        SpecId::SPURIOUS_DRAGON,
+        SpecId::BERLIN,
+        SpecId::LONDON,
+        SpecId::SHANGHAI,
+        SpecId::CANCUN,
+        SpecId::PRAGUE,
+    ] {
+        for sent in [0, 7] {
+            check_beneficiary(spec, sent, Some(11));
+        }
+    }
+}
+
+#[test]
+fn selfdestruct_new_account_cost_starts_with_tangerine() {
+    for sent in [7, 0] {
+        for initial in [None, Some(0)] {
+            check_beneficiary(SpecId::HOMESTEAD, sent, initial);
+            check_beneficiary(SpecId::TANGERINE, sent, initial);
+        }
+    }
+}
+
+#[test]
+fn selfdestruct_empty_beneficiary_cost_requires_value_from_spurious_dragon() {
+    for spec in [SpecId::SPURIOUS_DRAGON, SpecId::BERLIN, SpecId::CANCUN] {
+        for sent in [0, 7] {
+            for initial in [None, Some(0)] {
+                check_beneficiary(spec, sent, initial);
+            }
+        }
+    }
+}

@@ -86,6 +86,9 @@ access lists and EIP-4844 blob versioned hashes, reads the
 caller and destination from the REVM database, and loads storage slots
 on demand. Nested calls and the `BALANCE`, `EXTCODESIZE` and `EXTCODECOPY`
 instructions can read an external account without a prior call to it.
+`SELFDESTRUCT` loads its beneficiary before computing the new-account
+charge and adds the payout to that account's current balance. This covers
+the transfer and its execution cost. Full account deletion remains part of #2.
 `BLOCKHASH` requests the previous 256 block hashes from `Database::block_hash`
 on demand. At height 256 the oldest eligible block is genesis. Other heights
 outside the history window return zero without touching the database.
@@ -161,9 +164,9 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 71 theorems across 2 modules, including leading zero counts, the historical lookup window and CALL value arithmetic | `lake --dir formal build` |
+| Lean | 75 theorems across 2 modules, including account charges, successive payouts and CALL value arithmetic | `lake --dir formal build` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
-| [Memory review](MEMORY.md) | 27 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
+| [Memory review](MEMORY.md) | 28 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
 | Differential tests | Random CLZ inputs, historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
 | Benchmarks | Alternating fresh and reused ADD handles, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |

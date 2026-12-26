@@ -13,7 +13,8 @@
   through `evm_next_balance_change`, return nested deployments and factory
   nonces through `evm_next_contract_change` and `evm_copy_deployed_code`,
   load absent storage slots
-  through `evm_set_storage_loader`, load missing account data for nested calls
+  through `evm_set_storage_loader`, load missing account data for nested calls,
+  `SELFDESTRUCT` beneficiaries,
   and external balance, code size and code copy operations through
   `evm_set_account_loader`, distinguish missing accounts from present empty
   accounts for the legacy CALL surcharge and journal their creation,
