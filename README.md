@@ -75,9 +75,9 @@ assert_eq!(outcome.result.output().unwrap()[31], 42);
 The adapter returns output, execution gas, logs and changed storage slots. It
 exposes the effective transaction price through `GASPRICE`, forwards EIP-2930
 access lists and EIP-4844 blob versioned hashes, reads the
-caller and destination from the REVM database, loads each nested call target's
-account when execution first calls it, and loads each storage slot from the
-database when execution first reads it. Use REVM itself for full transaction
+caller and destination from the REVM database, and loads storage slots
+on demand. Nested calls and the `BALANCE`, `EXTCODESIZE` and `EXTCODECOPY`
+instructions can read an external account without a prior call to it. Use REVM itself for full transaction
 validation, fee and nonce accounting, contract creation, and complete state
 access. Remaining parity items (top-level contract creation, full transaction
 accounting, and custom native configuration) are tracked in

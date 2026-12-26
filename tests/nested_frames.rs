@@ -178,9 +178,13 @@ struct Outcome {
 
 /// Run `PARENT` on both engines, require agreement, and return the native outcome.
 fn run(label: &str, db: InMemoryDB, value: u64) -> Outcome {
+    run_at(SpecId::CANCUN, label, db, value)
+}
+
+fn run_at(spec: SpecId, label: &str, db: InMemoryDB, value: u64) -> Outcome {
     let ctx = || {
         Context::mainnet()
-            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_cfg_chained(|cfg| cfg.spec = spec)
             .modify_block_chained(|block| block.basefee = 0)
             .with_db(db.clone())
     };
@@ -727,4 +731,187 @@ fn origin_differs_from_the_immediate_caller_after_two_hops() {
         ];
         assert_eq!(outcome.words, expected, "{label}");
     }
+}
+
+const EXTCODESIZE: u8 = 0x3b;
+const EXTCODECOPY: u8 = 0x3c;
+
+#[test]
+fn first_touch_reads_balance_without_calling_the_account() {
+    let mut parent = Asm::default();
+    for (i, who) in [CHILD, GRANDCHILD, CHILD].into_iter().enumerate() {
+        parent = parent.push(address_word(who)).op(BALANCE).save(i as u64);
+    }
+    let parent = parent.finish(RETURN, 3);
+    let db = database(&[(PARENT, 0, &parent), (CHILD, 73, &Asm::default())]);
+    assert_eq!(
+        run("cold balance", db, 0).words,
+        [word(73), word(0), word(73)]
+    );
+}
+
+#[test]
+fn first_touch_code_size_distinguishes_contracts_and_empty_accounts() {
+    let mut parent = Asm::default();
+    for (i, who) in [CHILD, GRANDCHILD, SENDER, PARENT].into_iter().enumerate() {
+        parent = parent
+            .push(address_word(who))
+            .op(EXTCODESIZE)
+            .save(i as u64);
+    }
+    let parent = parent.finish(RETURN, 4);
+    let child = Asm(vec![0x60, 0x42, STOP]);
+    let db = database(&[(PARENT, 0, &parent), (CHILD, 0, &child)]);
+    assert_eq!(
+        run("raw lengths", db, 0).words,
+        [word(3), word(0), word(0), word(parent.0.len() as u64)]
+    );
+}
+
+#[test]
+fn first_touch_code_copy_reads_a_slice_and_zero_fills_the_rest() {
+    let child = Asm(vec![0x60, 0x42, 0x60, 0x05, STOP]);
+    for (address, offset, prefix) in [
+        (CHILD, 0, 0x6042600500_u64),
+        (CHILD, 1, 0x4260050000),
+        (CHILD, 5, 0),
+        (GRANDCHILD, 0, 0),
+    ] {
+        // Fill the destination first so omitted zero padding is observable.
+        let parent = Asm::default()
+            .push(U256::MAX)
+            .save(0)
+            .push(word(32))
+            .push(word(offset))
+            .push(word(0))
+            .push(address_word(address))
+            .op(EXTCODECOPY)
+            .finish(RETURN, 1);
+        let db = database(&[(PARENT, 0, &parent), (CHILD, 0, &child)]);
+        assert_eq!(
+            run("cold code copy", db, 0).words,
+            [word(prefix) << 216usize]
+        );
+    }
+}
+
+#[test]
+fn first_touch_in_nested_call_preserves_balance_changes_and_reads_raw_code() {
+    // STOP first, so it is callable. The truncated PUSH2 exposes any adapter
+    // that returns REVM's padded bytecode instead of the original five bytes.
+    let target = Asm(vec![STOP, 0xfe, 0xab, 0x61, 0x02]);
+    let balance_of = |who, index| {
+        Asm::default()
+            .push(address_word(who))
+            .op(BALANCE)
+            .save(index)
+    };
+    let probes = [
+        balance_of(GRANDCHILD, 0),
+        Asm::default()
+            .push(address_word(GRANDCHILD))
+            .op(EXTCODESIZE)
+            .save(1),
+        // Copy 32 bytes from code offset 1 into word 2: 4 code bytes, 28 zeros.
+        Asm::default()
+            .push(word(32))
+            .push(word(1))
+            .push(word(64))
+            .push(address_word(GRANDCHILD))
+            .op(EXTCODECOPY),
+    ];
+
+    // Output area is 7 words but the child returns 6: word 6 must survive.
+    let parent = Asm::default()
+        .push(U256::MAX)
+        .save(6)
+        .push(word(7 * 32))
+        .push(U256::ZERO)
+        .push(U256::ZERO)
+        .push(U256::ZERO)
+        .push(word(3))
+        .push(address_word(CHILD))
+        .push(word(CHILD_GAS))
+        .op(CALL)
+        .save(7)
+        .finish(RETURN, 8);
+
+    for (first, name) in ["BALANCE", "EXTCODESIZE", "EXTCODECOPY"].iter().enumerate() {
+        // Dirty word 2 so missing EXTCODECOPY zero-fill is visible.
+        let mut child = Asm::default().push(U256::MAX).save(2);
+        for i in 0..probes.len() {
+            child
+                .0
+                .extend_from_slice(&probes[(first + i) % probes.len()].0);
+        }
+        child.0.extend_from_slice(&balance_of(PARENT, 3).0);
+        child = child.call(CALL, GRANDCHILD, 5, 0).save(4);
+        child.0.extend_from_slice(&balance_of(GRANDCHILD, 5).0);
+        let child = child.finish(RETURN, 6);
+
+        let db = database(&[
+            (PARENT, 100, &parent),
+            (CHILD, 50, &child),
+            (GRANDCHILD, 1234, &target),
+        ]);
+        let outcome = run(&format!("cold {name} first"), db, 0);
+
+        assert_eq!(
+            outcome.words,
+            vec![
+                word(1234),              // cold balance
+                word(5),                 // original code length
+                word(0xfeab6102) << 224, // raw code bytes, zero-padded
+                word(97),                // PARENT: 100 - 3
+                word(1),                 // GRANDCHILD call succeeded
+                word(1239),              // modified balance: 1234 + 5
+                U256::MAX,               // untouched output tail
+                word(1),                 // CHILD call succeeded
+            ],
+            "cold {name} first"
+        );
+    }
+}
+
+#[test]
+fn first_touch_code_copy_with_large_source_offset_returns_zeros() {
+    let child = Asm(vec![0x60, 0x42, STOP]);
+    for offset in [word(1) << 32usize, U256::MAX] {
+        let parent = Asm::default()
+            .push(U256::MAX)
+            .save(0)
+            .push(word(32))
+            .push(offset)
+            .push(word(0))
+            .push(address_word(CHILD))
+            .op(EXTCODECOPY)
+            .finish(RETURN, 1);
+        let db = database(&[(PARENT, 0, &parent), (CHILD, 0, &child)]);
+        assert_eq!(run("large source offset", db, 0).words, [word(0)]);
+    }
+}
+
+#[test]
+fn prague_inspection_returns_the_designator_instead_of_the_delegate_code() {
+    // PARENT is already loaded. Its executable code differs from CHILD's
+    // stored designator in both length and content.
+    let mut marker = vec![0xef, 0x01, 0x00];
+    marker.extend_from_slice(PARENT.as_slice());
+    let child = Asm(marker);
+    let parent = Asm::default()
+        .push(address_word(CHILD))
+        .op(EXTCODESIZE)
+        .save(0)
+        .push(word(32))
+        .push(word(0))
+        .push(word(32))
+        .push(address_word(CHILD))
+        .op(EXTCODECOPY)
+        .finish(RETURN, 2);
+    assert_ne!(parent.0.len(), child.0.len());
+    let db = database(&[(PARENT, 0, &parent), (CHILD, 0, &child)]);
+    let output = run_at(SpecId::PRAGUE, "stored designator", db, 0);
+    let mut expected = [0u8; 32];
+    expected[..23].copy_from_slice(&child.0);
+    assert_eq!(output.words, [word(23), U256::from_be_bytes(expected)]);
 }

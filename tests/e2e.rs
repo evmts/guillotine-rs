@@ -711,6 +711,37 @@ fn database_errors_propagate_from_basic_code_and_loaders() {
         EvmAdapterError::Db(TestDbError("storage failed"))
     );
 
+    // Reading an external account before any CALL must propagate DB errors too.
+    for opcode in [0x31, 0x3b, 0x3c] {
+        let mut code = if opcode == 0x3c {
+            vec![0x60, 1, 0x5f, 0x5f] // copy one byte to offset zero
+        } else {
+            vec![]
+        };
+        code.push(0x73); // PUSH20
+        code.extend_from_slice(callee.as_slice());
+        code.extend_from_slice(&[opcode, 0x00]);
+        let mut db = base.clone();
+        db.insert_account_info(
+            CONTRACT,
+            AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from(code))),
+        );
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .with_db(FaultyDb {
+                inner: db,
+                fail: FailMode::Basic(callee),
+            });
+        let mut probe = GuillotineMiniEvm::try_new(ctx).unwrap();
+        assert_eq!(
+            probe.transact(tx.clone()).unwrap_err(),
+            EvmAdapterError::Db(TestDbError("basic failed")),
+            "opcode {opcode:#x}"
+        );
+        probe.ctx.journaled_state.database.fail = FailMode::None;
+        assert!(probe.transact(tx.clone()).unwrap().result.is_success());
+    }
+
     // 5. Adapter recovers cleanly once database errors clear
     evm.ctx.journaled_state.database.fail = FailMode::None;
     let recovered = evm.transact(tx).unwrap();
@@ -961,7 +992,7 @@ const SECOND_SENDER: Address = address!("300000000000000000000000000000000000000
 fn assert_sender_calls_match_revm(
     spec: SpecId,
     target: Address,
-    code: &'static [u8],
+    code: &[u8],
     cases: impl IntoIterator<Item = (Address, Vec<u8>, u64)>,
 ) {
     use revm::{primitives::U256, ExecuteEvm, MainBuilder};
@@ -969,7 +1000,7 @@ fn assert_sender_calls_match_revm(
     let mut db = InMemoryDB::default();
     db.insert_account_info(
         target,
-        AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from_static(code))),
+        AccountInfo::default().with_code(Bytecode::new_raw(Bytes::copy_from_slice(code))),
     );
     for (sender, balance) in [(FIRST_SENDER, 11_u64), (SECOND_SENDER, 22)] {
         let info = AccountInfo {
@@ -1204,5 +1235,28 @@ mod async_frames {
     #[test]
     fn revert_after_commit() {
         check_completion(true, 0xfd);
+    }
+}
+
+#[test]
+fn third_party_balance_is_cold_then_warm_without_a_call() {
+    use revm::primitives::U256;
+
+    // BALANCE(SECOND_SENDER); POP; BALANCE(SECOND_SENDER); return the second word.
+    let mut code = vec![0x73];
+    code.extend_from_slice(SECOND_SENDER.as_slice());
+    code.extend_from_slice(&[0x31, 0x50, 0x73]);
+    code.extend_from_slice(SECOND_SENDER.as_slice());
+    code.extend_from_slice(&[0x31, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
+
+    // Everything except the two BALANCE reads costs 23 gas.
+    for (spec, first, second) in [
+        (SpecId::ISTANBUL, 700_u64, 700_u64), // EIP-1884 flat cost
+        (SpecId::BERLIN, 2_600, 100),         // EIP-2929 cold, then warm
+        (SpecId::CANCUN, 2_600, 100),
+    ] {
+        let output = U256::from(22).to_be_bytes::<32>().to_vec();
+        let cases = [(FIRST_SENDER, output, 23 + first + second)];
+        assert_sender_calls_match_revm(spec, CONTRACT, &code, cases);
     }
 }

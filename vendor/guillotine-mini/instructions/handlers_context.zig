@@ -64,6 +64,7 @@ pub fn Handlers(FrameType: type) type {
             else
                 @as(u64, 20);
             try frame.consumeGas(access_cost);
+            try evm.loadAccount(addr);
             const bal = evm.get_balance(addr);
             try frame.pushStack(bal);
             frame.pc += 1;
@@ -190,6 +191,15 @@ pub fn Handlers(FrameType: type) type {
             frame.pc += 1;
         }
 
+        // External inspection reads the stored bytes, not the executable code
+        // reached by following an EIP-7702 delegation.
+        fn externalCode(frame: *FrameType, addr: Address) FrameType.EvmError![]const u8 {
+            const evm = frame.getEvm();
+            try evm.loadAccount(addr);
+            if (evm.host) |host| return host.getCode(addr);
+            return evm.code.get(addr) orelse &[_]u8{};
+        }
+
         /// EXTCODESIZE opcode (0x3b) - Get size of an account's code
         pub fn extcodesize(frame: *FrameType) FrameType.EvmError!void {
             const evm = frame.getEvm();
@@ -209,9 +219,8 @@ pub fn Handlers(FrameType: type) type {
                 @as(u64, 20);
             try frame.consumeGas(access_cost);
 
-            // For Frame, we don't have access to external code
-            // Just return 0 for now
-            try frame.pushStack(0);
+            const code = try externalCode(frame, ext_addr);
+            try frame.pushStack(code.len);
             frame.pc += 1;
         }
 
@@ -253,15 +262,13 @@ pub fn Handlers(FrameType: type) type {
                 const aligned_ext = wordAlignedSize(end);
                 if (aligned_ext > frame.memory_size) frame.memory_size = aligned_ext;
 
-                // Get the code from the external address
-                const code = if (evm.host) |h| h.getCode(ext_addr) else evm.code.get(ext_addr) orelse &[_]u8{};
-
-                // Copy code to memory
-                const off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
+                const code = try externalCode(frame, ext_addr);
+                // A source offset beyond the bytecode reads zero, even above 2^32.
+                const off: u64 = @intCast(@min(offset, code.len));
                 var i: u32 = 0;
                 while (i < len) : (i += 1) {
                     const addr = try add_u32(dest, i);
-                    const src_idx: u64 = @as(u64, off) + @as(u64, i);
+                    const src_idx: u64 = off + @as(u64, i);
                     // If src_idx is beyond the code length, write 0 (per EVM spec)
                     const byte = if (src_idx < code.len) code[@intCast(src_idx)] else 0;
                     try frame.writeMemory(addr, byte);
