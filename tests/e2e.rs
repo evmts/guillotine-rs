@@ -953,3 +953,120 @@ fn ffi_set_access_list_storage_keys_handles_null_empty_and_packed_pairs() {
         ffi::evm_destroy(handle);
     }
 }
+
+const FIRST_SENDER: Address = address!("a94f5374fce5edbc8e2a8697c15331677e6ebf0b");
+const SECOND_SENDER: Address = address!("3000000000000000000000000000000000000000");
+
+/// Replay `(sender, output, execution gas)` cases on one adapter, each against a fresh REVM.
+fn assert_sender_calls_match_revm(
+    spec: SpecId,
+    target: Address,
+    code: &'static [u8],
+    cases: impl IntoIterator<Item = (Address, Vec<u8>, u64)>,
+) {
+    use revm::{primitives::U256, ExecuteEvm, MainBuilder};
+
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(
+        target,
+        AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from_static(code))),
+    );
+    for (sender, balance) in [(FIRST_SENDER, 11_u64), (SECOND_SENDER, 22)] {
+        let info = AccountInfo {
+            balance: U256::from(balance),
+            ..Default::default()
+        };
+        db.insert_account_info(sender, info);
+    }
+    let ctx = || {
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = spec)
+            .modify_block_chained(|block| block.basefee = 0)
+            .with_db(db.clone())
+    };
+    let mut evm = GuillotineMiniEvm::try_new(ctx()).unwrap();
+
+    for (sender, output, gas) in cases {
+        let tx = TxEnv::builder()
+            .caller(sender)
+            .kind(TxKind::Call(target))
+            .gas_limit(100_000)
+            .gas_price(0)
+            .build()
+            .unwrap();
+        let reference = ctx().build_mainnet().transact(tx.clone()).unwrap().result;
+        let actual = evm.transact(tx).unwrap().result;
+        assert!(reference.is_success(), "{spec:?} {sender}: {reference:?}");
+        assert!(actual.is_success(), "{spec:?} {sender}: {actual:?}");
+        assert_eq!(actual.output(), reference.output(), "{spec:?} {sender}");
+        assert_eq!(actual.output().unwrap().as_ref(), output.as_slice());
+        assert_eq!(actual.gas_used(), gas, "{spec:?} {sender}");
+        // The adapter reports execution gas. REVM adds 21,000 intrinsic gas.
+        assert_eq!(actual.gas_used() + 21_000, reference.gas_used());
+    }
+}
+
+#[test]
+fn origin_tracks_sender_across_transactions() {
+    // Return ORIGIN and CALLER as two words. PUSH1 0 keeps the code valid before Shanghai.
+    const CODE: &[u8] = &[
+        0x32, 0x60, 0x00, 0x52, 0x33, 0x60, 0x20, 0x52, 0x60, 0x40, 0x60, 0x00, 0xf3,
+    ];
+    for spec in [
+        SpecId::FRONTIER,
+        SpecId::ISTANBUL,
+        SpecId::BERLIN,
+        SpecId::CANCUN,
+        SpecId::OSAKA,
+    ] {
+        let cases = [FIRST_SENDER, SECOND_SENDER, Address::ZERO, FIRST_SENDER]
+            .map(|sender| (sender, sender.into_word().as_slice().repeat(2), 28_u64));
+        assert_sender_calls_match_revm(spec, CONTRACT, CODE, cases);
+    }
+}
+
+#[test]
+fn sender_balance_gas_matches_revm_before_and_after_berlin() {
+    use revm::primitives::U256;
+
+    // CALLER, BALANCE, then return the balance word. Everything except BALANCE costs 17 gas.
+    const CODE: &[u8] = &[0x33, 0x31, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3];
+    for (spec, balance_gas) in [
+        (SpecId::ISTANBUL, 700_u64), // EIP-1884 flat cost
+        (SpecId::BERLIN, 100),       // EIP-2929 warm sender
+        (SpecId::CANCUN, 100),
+    ] {
+        let cases = [
+            (FIRST_SENDER, 11_u64),
+            (SECOND_SENDER, 22),
+            (Address::ZERO, 0),
+            (FIRST_SENDER, 11),
+        ]
+        .map(|(sender, balance)| {
+            let output = U256::from(balance).to_be_bytes::<32>().to_vec();
+            (sender, output, 17 + balance_gas)
+        });
+        assert_sender_calls_match_revm(spec, CONTRACT, CODE, cases);
+    }
+}
+
+#[test]
+fn zero_address_is_warm_for_sender_or_destination_in_berlin() {
+    // PUSH1 0, BALANCE, then return the balance word. Everything except BALANCE costs 18 gas.
+    const CODE: &[u8] = &[
+        0x60, 0x00, 0x31, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3,
+    ];
+    // Use Berlin: from Shanghai, EIP-3651 also warms the default zero coinbase.
+    let cases = [
+        (FIRST_SENDER, vec![0; 32], 18 + 2_600),
+        (Address::ZERO, vec![0; 32], 18 + 100),
+        (SECOND_SENDER, vec![0; 32], 18 + 2_600),
+    ];
+    assert_sender_calls_match_revm(SpecId::BERLIN, CONTRACT, CODE, cases);
+    assert_sender_calls_match_revm(
+        SpecId::BERLIN,
+        Address::ZERO,
+        CODE,
+        [(FIRST_SENDER, vec![0; 32], 18 + 100)],
+    );
+}

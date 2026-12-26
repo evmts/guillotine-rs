@@ -93,6 +93,8 @@ REVM represents access lists as `Vec<AccessListItem { address: Address, storage_
 - `addresses`: `addr_count * 20` packed bytes -> `evm_set_access_list_addresses(handle, ptr, addr_count)`
 - `key_addresses`: `key_count * 20` packed bytes and `key_slots`: `key_count * 32` packed big-endian bytes -> `evm_set_access_list_storage_keys(handle, key_addrs_ptr, key_slots_ptr, key_count)` (skipped when `key_count == 0`).
 
+At the start of each execution, the outer caller becomes `ORIGIN` on every hardfork. Nested frames retain that address when their immediate `CALLER` changes. Starting at Berlin, both the sender and the destination enter the warm set, including a destination at address zero. Shanghai also warms the block beneficiary.
+
 Inside `evm_execute`, `root_c.zig` regroups each address with its matching storage keys into `[]primitives.AccessList.AccessListEntry`, forwards them to `ctx.evm.setAccessList(access_list)`, and frees the temporary grouped slice via `defer`. On Berlin+ hardforks, EIP-2929 warm accounting reduces pre-warmed `SLOAD` cost from 2,100 to 100 gas (-2,000) and pre-warmed `CALL`/`STATICCALL` target access from 2,600 to 100 gas (-2,500).
 
 ### EIP-4844 Blob Versioned Hashes

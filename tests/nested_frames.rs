@@ -22,6 +22,7 @@ const GRANDCHILD: Address = address!("3000000000000000000000000000000000000000")
 const STOP: u8 = 0x00;
 const ADDRESS: u8 = 0x30;
 const BALANCE: u8 = 0x31;
+const ORIGIN: u8 = 0x32;
 const CALLER: u8 = 0x33;
 const CALLVALUE: u8 = 0x34;
 const CALLDATASIZE: u8 = 0x36;
@@ -654,4 +655,76 @@ fn block_environment_opcodes_match_the_revm_context_in_a_nested_frame() {
         .insert_account_info(SENDER, AccountInfo::from_balance(U256::MAX >> 1));
     let reference = funded.build_mainnet().transact(tx(0x4_0000_0005)).unwrap();
     assert_eq!(reference.result.output(), Some(&expected));
+}
+
+/// Save ORIGIN and CALLER in memory words 0 and 1.
+fn save_origin_and_caller(asm: Asm) -> Asm {
+    asm.op(ORIGIN).save(0).op(CALLER).save(1)
+}
+
+/// Return this frame's ORIGIN, CALLER and call success flag, followed by the
+/// `words` returned by `to`. ORIGIN is read after the nested frame returns.
+fn origin_relay(op: u8, to: Address, words: u64) -> Asm {
+    save_origin_and_caller(Asm::default().call(op, to, 0, 0).save(2))
+        .push(word(words * 32))
+        .push(U256::ZERO)
+        .push(word(3 * 32))
+        .op(RETURNDATACOPY)
+        .finish(RETURN, 3 + words)
+}
+
+/// ORIGIN is the transaction sender in both frames for every call kind.
+#[test]
+fn origin_is_the_transaction_sender_through_every_call_kind() {
+    let leaf = save_origin_and_caller(Asm::default()).finish(RETURN, 2);
+    let origin = address_word(SENDER);
+
+    for (label, op, caller) in [
+        ("CALL", CALL, PARENT),
+        ("STATICCALL", STATICCALL, PARENT),
+        ("CALLCODE", CALLCODE, PARENT),
+        ("DELEGATECALL", DELEGATECALL, SENDER),
+    ] {
+        let parent = origin_relay(op, CHILD, 2);
+        let db = database(&[(PARENT, 0, &parent), (CHILD, 0, &leaf)]);
+        let outcome = run(label, db, 0);
+        let expected = [origin, origin, word(1), origin, address_word(caller)];
+        assert_eq!(outcome.words, expected, "{label}");
+    }
+}
+
+/// Two hops down, the immediate CALLER is a contract for every call kind,
+/// including DELEGATECALL, so ORIGIN cannot be confused with CALLER.
+#[test]
+fn origin_differs_from_the_immediate_caller_after_two_hops() {
+    let leaf = save_origin_and_caller(Asm::default()).finish(RETURN, 2);
+    let parent = origin_relay(CALL, CHILD, 5);
+    let origin = address_word(SENDER);
+
+    for (kind, op, caller) in [
+        ("CALL", CALL, CHILD),
+        ("STATICCALL", STATICCALL, CHILD),
+        ("CALLCODE", CALLCODE, CHILD),
+        ("DELEGATECALL", DELEGATECALL, PARENT),
+    ] {
+        let label = format!("CALL then {kind}");
+        let child = origin_relay(op, GRANDCHILD, 2);
+        let db = database(&[
+            (PARENT, 0, &parent),
+            (CHILD, 0, &child),
+            (GRANDCHILD, 0, &leaf),
+        ]);
+        let outcome = run(&label, db, 0);
+        let expected = [
+            origin,
+            origin,
+            word(1),
+            origin,
+            address_word(PARENT),
+            word(1),
+            origin,
+            address_word(caller),
+        ];
+        assert_eq!(outcome.words, expected, "{label}");
+    }
 }

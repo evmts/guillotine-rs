@@ -57,6 +57,35 @@ fn run_binary_opcode(opcode: u8, top: [u8; 32], second: [u8; 32]) -> Vec<u8> {
 
 proptest! {
     #[test]
+    fn origin_uses_the_current_sender_after_reset(
+        first in any::<[u8; 20]>(),
+        second in any::<[u8; 20]>(),
+        spec in prop::sample::select(vec![SpecId::FRONTIER, SpecId::ISTANBUL, SpecId::BERLIN, SpecId::CANCUN, SpecId::OSAKA])
+    ) {
+        let target = address!("1000000000000000000000000000000000000000");
+        // ORIGIN, MSTORE(0), RETURN(0, 32). PUSH1 also works before Shanghai.
+        let code = Bytes::from_static(&[0x32, 0x60, 0, 0x52, 0x60, 32, 0x60, 0, 0xf3]);
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(target, AccountInfo::default().with_code(Bytecode::new_raw(code)));
+        let ctx = Context::mainnet().modify_cfg_chained(|cfg| cfg.spec = spec).with_db(db);
+        let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+
+        for bytes in [first, second] {
+            let tx = TxEnv::builder()
+                .caller(address_from_bytes(&bytes))
+                .kind(TxKind::Call(target))
+                .gas_limit(100_000)
+                .build()
+                .unwrap();
+            let result = evm.transact(tx).unwrap().result;
+            prop_assert!(result.is_success());
+            let mut expected = [0u8; 32];
+            expected[12..].copy_from_slice(&bytes);
+            prop_assert_eq!(result.output().unwrap().as_ref(), expected.as_slice());
+        }
+    }
+
+    #[test]
     fn binary_havoc(index in 0usize..8, a in any::<[u8; 32]>(), b in any::<[u8; 32]>()) {
         run_binary_opcode([2, 4, 6, 16, 17, 22, 23, 27][index], a, b);
     }

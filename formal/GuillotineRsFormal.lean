@@ -589,6 +589,42 @@ theorem eip2930_prewarm_savings :
     coldAccountAccessCost - warmAccessCost = 2500 := by
   decide
 
+/-- Transaction scope and immediate caller are distinct in a nested frame.
+    An ordinary call supplies the parent address, a delegate call inherits CALLER. -/
+structure FrameContext where
+  origin : Nat
+  caller : Nat
+
+def descend (parent : FrameContext) (nextCaller : Option Nat) : FrameContext :=
+  { parent with caller := nextCaller.getD parent.caller }
+
+theorem nested_origin (sender : Nat) (path : List (Option Nat)) :
+    (path.foldl descend ⟨sender, sender⟩).origin = sender := by
+  suffices ∀ frame : FrameContext, (path.foldl descend frame).origin = frame.origin from
+    this ⟨sender, sender⟩
+  induction path with
+  | nil =>
+    intro frame
+    rfl
+  | cons next rest ih =>
+    intro frame
+    exact ih (descend frame next)
+
+/-- Berlin and later. The remaining initial set includes precompiles,
+    explicit access-list entries and, starting at Shanghai, coinbase. -/
+def initialAccountCost (sender target : Nat) (others : List Nat) (addr : Nat) : Nat :=
+  if addr ∈ sender :: target :: others then warmAccessCost else coldAccountAccessCost
+
+theorem transaction_participants_warm (sender target : Nat) (others : List Nat) :
+    initialAccountCost sender target others sender = 100 ∧
+    initialAccountCost sender target others target = 100 := by
+  simp [initialAccountCost, warmAccessCost]
+
+theorem unrelated_zero_cold (sender target : Nat) (others : List Nat)
+    (hs : 0 ≠ sender) (ht : 0 ≠ target) (ho : 0 ∉ others) :
+    initialAccountCost sender target others 0 = 2600 := by
+  simp [initialAccountCost, hs, ht, ho, coldAccountAccessCost]
+
 /-- EIP-4844 Cancun activation predicate (`NativeHardfork.rank ≥ Cancun`). -/
 def supportsEip4844 (hf : NativeHardfork) : Bool :=
   decide (hf.rank ≥ NativeHardfork.cancun.rank)

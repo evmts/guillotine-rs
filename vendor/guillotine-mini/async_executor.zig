@@ -183,7 +183,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             const calldata = params.getInput();
             const bytecode = self.evm.pending_bytecode;
 
-            try self.evm.preWarmTransaction(address);
+            try self.evm.prepareTransactionContext(caller, address);
 
             // Pre-warm access list if present (EIP-2929/EIP-2930)
             if (self.evm.pending_access_list) |list| {

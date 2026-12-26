@@ -501,21 +501,15 @@ pub fn Evm(comptime config: EvmConfig) type {
             return addr;
         }
 
-        pub fn preWarmTransaction(self: *Self, target: primitives.Address) errors.CallError!void {
-            // EIP-2929 (Berlin+): Pre-warm addresses at transaction start
-            // Pre-Berlin: no warm/cold distinction, so skip this entirely
+        /// Both execution paths enter here once per outer call. Nested frames
+        /// change CALLER without replacing the transaction's ORIGIN.
+        pub fn prepareTransactionContext(self: *Self, caller: primitives.Address, target: primitives.Address) errors.CallError!void {
+            self.origin = caller;
             if (!self.hardfork.isAtLeast(.BERLIN)) return;
 
-            var warm: [3]primitives.Address = undefined;
-            var count: usize = 0;
-
-            warm[count] = self.origin;
-            count += 1;
-
-            if (!target.equals(primitives.ZERO_ADDRESS)) {
-                warm[count] = target;
-                count += 1;
-            }
+            // EIP-2929 warms both participants, including a zero destination.
+            var warm = [3]primitives.Address{ caller, target, undefined };
+            var count: usize = 2;
 
             // EIP-3651 (Shanghai+): Coinbase address is pre-warmed at transaction start
             if (self.hardfork.isAtLeast(.SHANGHAI)) {
@@ -626,7 +620,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 return makeFailure(self.arena.allocator(), 0);
             };
 
-            self.preWarmTransaction(address) catch {
+            self.prepareTransactionContext(caller, address) catch {
                 return makeFailure(self.arena.allocator(), 0);
             };
 

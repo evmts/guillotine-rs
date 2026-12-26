@@ -6,7 +6,8 @@
   to initialize the arena in place, preserve pre-state, free FFI buffers, reset
   native state between Rust calls (including clearing access lists and blob
   versioned hashes), allocate-before-free updates for access list and blob hash
-  buffers, set the effective gas price via `evm_set_gas_price`, report storage
+  buffers, set the transaction origin on all hardforks, warm both transaction
+  participants from Berlin onward, set the effective gas price via `evm_set_gas_price`, report storage
   writes and execution status, load absent storage slots
   through `evm_set_storage_loader`, load call targets without native code
   state through `evm_set_account_loader`, restore failed nested frames through
