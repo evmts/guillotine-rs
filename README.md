@@ -73,6 +73,10 @@ assert_eq!(outcome.result.output().unwrap()[31], 42);
 ```
 
 The adapter returns output, execution gas, logs and changed storage slots.
+Successful calls report the outer frame’s exit reason. Empty code and falling
+off the end report `Stop`. A zero-length `RETURN` and successful precompiles
+report `Return`. A successful `SELFDESTRUCT` reports `SelfDestruct`, even
+on forks that retain the contract.
 For ordinary calls it transfers value before execution and includes net
 balance changes in the successful result, even for accounts without storage
 writes. Before Spurious Dragon, even a zero-value call creates a
@@ -167,7 +171,7 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 79 theorems across 2 modules, including account deletion, charges, successive payouts and CALL value arithmetic | `lake --dir formal build` |
+| Lean | 82 theorems across 2 modules, including completion codes, account deletion, charges and CALL value arithmetic | `lake --dir formal build` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 28 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |

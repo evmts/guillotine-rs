@@ -430,8 +430,16 @@ where
         let gas_used_u = types::i64_to_u64_gas(gas_used);
         let result = if is_success {
             let output = Output::Call(Bytes::from(output_buf));
+            // SAFETY: the completed synchronous call still owns the live handle.
+            // Empty output can come from any of the three successful exits.
+            let reason = match unsafe { ffi::evm_completion_opcode(self.handle) } {
+                0x00 => SuccessReason::Stop,
+                0xf3 => SuccessReason::Return,
+                0xff => SuccessReason::SelfDestruct,
+                _ => return Err(EvmAdapterError::Ffi("evm_completion_opcode")),
+            };
             ExecutionResult::Success {
-                reason: SuccessReason::Return,
+                reason,
                 gas_used: gas_used_u,
                 gas_refunded: gas_refund,
                 logs,

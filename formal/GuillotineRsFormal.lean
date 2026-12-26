@@ -939,4 +939,39 @@ theorem cancun_retains_existing_code (balance : Nat) :
     finalBalanceEntry true false true balance = some balance := by
   simp [finalBalanceEntry]
 
+/-- The C result query represents an unavailable completion by 256,
+    outside the opcode range. A completed call has exactly one reason. -/
+inductive Completion where
+  | stop | returned | destruct
+  deriving DecidableEq, Repr
+
+def completionCode : Option Completion → Nat
+  | none => 256
+  | some .stop => 0
+  | some .returned => 243
+  | some .destruct => 255
+
+def completionFromCode : Nat → Option Completion
+  | 0 => some .stop
+  | 243 => some .returned
+  | 255 => some .destruct
+  | _ => none
+
+theorem completion_round_trip (c : Option Completion) :
+    completionFromCode (completionCode c) = c := by
+  cases c with
+  | none => rfl
+  | some reason => cases reason <;> rfl
+
+theorem absent_completion_outside_byte (c : Option Completion) :
+    completionCode c ≥ 256 ↔ c = none := by
+  cases c with
+  | none => decide
+  | some reason => cases reason <;> decide
+
+theorem completion_code_unique (a b : Option Completion) (h : completionCode a = completionCode b) :
+    a = b := by
+  have same := congrArg completionFromCode h
+  simpa only [completion_round_trip] using same
+
 end GuillotineRsFormal

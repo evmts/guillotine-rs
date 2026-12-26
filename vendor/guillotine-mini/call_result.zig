@@ -6,6 +6,9 @@ pub fn CallResult(config: anytype) type {
         const Self = @This();
 
         success: bool,
+        // Synchronous top-level calls only. Empty code and fallthrough are
+        // STOP. A precompile returns like RETURN, even with empty output.
+        completion_opcode: ?u8 = null,
         gas_left: u64,
         output: []const u8,
         refund_counter: u64 = 0,
@@ -282,6 +285,7 @@ pub fn CallResult(config: anytype) type {
 
             return Self{
                 .success = self.success,
+                .completion_opcode = self.completion_opcode,
                 .gas_left = self.gas_left,
                 .output = output_copy,
                 .logs = logs_copy,

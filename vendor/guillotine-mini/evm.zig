@@ -757,6 +757,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                     self.finishTransaction(true);
                     return CallResult{
                         .success = true,
+                        .completion_opcode = 0xf3,
                         .gas_left = @as(u64, @intCast(gas)) - result.gas_used,
                         .output = result.output,
                         .refund_counter = self.gas_refund,
@@ -772,6 +773,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 self.finishTransaction(true);
                 return CallResult{
                     .success = true,
+                    .completion_opcode = 0x00,
                     .gas_left = @intCast(gas),
                     .output = &[_]u8{},
                     .refund_counter = self.gas_refund,
@@ -822,6 +824,10 @@ pub fn Evm(comptime config: EvmConfig) type {
                 CallResult.revert_with_data(self.arena.allocator(), gas_left, output) catch unreachable
             else
                 CallResult.success_with_logs(self.arena.allocator(), gas_left, output, self.logs.items) catch unreachable;
+
+            // STOP, RETURN and SELFDESTRUCT leave pc on the instruction.
+            // Falling off the bytecode has the same semantics as STOP.
+            if (result.success) result.completion_opcode = frame.getCurrentOpcode() orelse 0x00;
 
             // Set created address for CREATE operations
             if (is_create and !frame.reverted) {

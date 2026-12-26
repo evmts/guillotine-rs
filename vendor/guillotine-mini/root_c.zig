@@ -483,6 +483,16 @@ export fn evm_has_result(handle: ?*EvmHandle) bool {
     return ctx.result != null;
 }
 
+/// The terminating opcode of the last successful synchronous call. A value
+/// outside the byte range means there is no successful completion to read.
+export fn evm_completion_opcode(handle: ?*EvmHandle) u16 {
+    const h = handle orelse return 256;
+    const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
+    const result = ctx.result orelse return 256;
+    if (!result.success) return 256;
+    return result.completion_opcode orelse return 256;
+}
+
 /// Get gas remaining after execution
 export fn evm_get_gas_remaining(handle: ?*EvmHandle) i64 {
     if (handle) |h| {

@@ -1799,3 +1799,105 @@ fn deletion_after_commit_spares_preexisting_contracts_from_cancun() {
         }
     }
 }
+
+mod completion_reason {
+    use super::*;
+    use revm::{
+        context::result::{ExecutionResult, SuccessReason},
+        ExecuteEvm, MainBuilder,
+    };
+
+    fn compare(addr: Address, code: &[u8], reason: SuccessReason) {
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(
+            addr,
+            AccountInfo::default().with_code(Bytecode::new_raw(Bytes::copy_from_slice(code))),
+        );
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .with_db(db);
+        let tx = TxEnv::builder()
+            .caller(FIRST_SENDER)
+            .kind(TxKind::Call(addr))
+            .gas_limit(100_000)
+            .build()
+            .unwrap();
+        let expected = ctx.clone().build_mainnet().transact(tx.clone()).unwrap();
+        let actual = GuillotineMiniEvm::try_new(ctx)
+            .unwrap()
+            .transact(tx)
+            .unwrap();
+        let ExecutionResult::Success {
+            reason: reference,
+            output,
+            ..
+        } = expected.result
+        else {
+            panic!("reference failed")
+        };
+        assert_eq!(reference, reason);
+        let ExecutionResult::Success {
+            reason: observed,
+            output: bytes,
+            ..
+        } = actual.result
+        else {
+            panic!("adapter failed")
+        };
+        assert_eq!(bytes.data(), output.data());
+        assert_eq!(observed, reference, "program {code:02x?}");
+    }
+
+    #[test]
+    fn explicit_stop() {
+        compare(CONTRACT, &[0x00], SuccessReason::Stop);
+    }
+    #[test]
+    fn empty_code() {
+        compare(CONTRACT, &[], SuccessReason::Stop);
+    }
+    #[test]
+    fn falls_off_end() {
+        compare(CONTRACT, &[0x60, 0xf3], SuccessReason::Stop);
+    }
+    #[test]
+    fn incomplete_push() {
+        compare(CONTRACT, &[0x7f, 0xff], SuccessReason::Stop);
+    }
+    #[test]
+    fn dead_return() {
+        compare(CONTRACT, &[0x00, 0xf3], SuccessReason::Stop);
+    }
+    #[test]
+    fn jump_over_stop() {
+        compare(
+            CONTRACT,
+            &[0x60, 4, 0x56, 0x00, 0x5b, 0x5f, 0x5f, 0xf3],
+            SuccessReason::Return,
+        );
+    }
+    #[test]
+    fn empty_return() {
+        compare(CONTRACT, &[0x5f, 0x5f, 0xf3], SuccessReason::Return);
+    }
+    #[test]
+    fn return_before_stop() {
+        compare(CONTRACT, &[0x60, 1, 0x5f, 0xf3, 0], SuccessReason::Return);
+    }
+    #[test]
+    fn destruct_to_caller() {
+        compare(CONTRACT, &[0x33, 0xff], SuccessReason::SelfDestruct);
+    }
+    #[test]
+    fn destruct_to_self() {
+        compare(CONTRACT, &[0x30, 0xff, 0], SuccessReason::SelfDestruct);
+    }
+    #[test]
+    fn identity_precompile() {
+        compare(
+            address!("0000000000000000000000000000000000000004"),
+            &[],
+            SuccessReason::Return,
+        );
+    }
+}

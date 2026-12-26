@@ -53,18 +53,15 @@ pub const Bytecode = struct {
     /// Returns the N bytes following the current PC (for PUSHN instructions)
     pub fn readImmediate(self: *const Bytecode, pc: u32, size: u8) ?u256 {
         const pc_usize: usize = @intCast(pc);
-        const size_usize: usize = size;
-
-        // Check if we have enough bytes: current position + 1 (opcode) + size
-        if (pc_usize + 1 + size_usize > self.code.len) {
-            return null;
-        }
+        if (pc_usize >= self.code.len or size > 32) return null;
+        const data = self.code[pc_usize + 1 ..];
+        // PUSH treats missing low-order bytes as zero. Keep invalid reads
+        // outside a PUSH instruction distinguishable from a partial operand.
+        if (size > data.len and self.code[pc_usize] != 0x5f + size) return null;
 
         var result: u256 = 0;
-        var i: u8 = 0;
-        while (i < size) : (i += 1) {
-            const idx: usize = pc_usize + 1 + i;
-            result = (result << 8) | self.code[idx];
+        for (0..size) |i| {
+            result = (result << 8) | (if (i < data.len) data[i] else @as(u8, 0));
         }
         return result;
     }
@@ -184,6 +181,21 @@ test "Bytecode: readImmediate" {
         try std.testing.expect(false); // Should not be null
     }
 
-    // Try to read beyond bytecode (should return null)
+    // Position 3 is not a PUSH2 opcode.
     try std.testing.expect(bytecode.readImmediate(3, 2) == null);
+}
+
+test "Bytecode: truncated PUSH immediates are right padded" {
+    var code: [33]u8 = @splat(0xab);
+    for (1..33) |size| {
+        code[0] = @intCast(0x5f + size);
+        for (0..size) |count| {
+            var bytecode = try Bytecode.init(std.testing.allocator, code[0 .. 1 + count]);
+            defer bytecode.deinit();
+            var expected: [32]u8 = @splat(0);
+            @memset(expected[32 - size ..][0..count], 0xab);
+            try std.testing.expectEqual(std.mem.readInt(u256, &expected, .big), bytecode.readImmediate(0, @intCast(size)).?);
+            try std.testing.expect(bytecode.readImmediate(@intCast(1 + count), 1) == null);
+        }
+    }
 }

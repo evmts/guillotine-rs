@@ -1934,3 +1934,33 @@ proptest::proptest! {
         proptest::prop_assert_eq!(balance(committed), balance(&mut db));
     }
 }
+
+proptest::proptest! {
+    #[test]
+    fn outer_completion_ignores_the_child_and_unreachable_suffix(
+        tail in proptest::collection::vec(proptest::num::u8::ANY, 0..32),
+        outer in 0u8..3,
+        inner in 0u8..4,
+    ) {
+        use revm::context::result::SuccessReason;
+        let end = |code: Asm, kind| match kind {
+            0 => code.op(STOP),
+            1 => code.push(word(0)).push(word(0)).op(RETURN),
+            2 => code.op(CALLER).op(SELFDESTRUCT),
+            _ => code.push(word(0)).push(word(0)).op(REVERT),
+        };
+        let child = end(Asm::default(), inner);
+        let mut parent = end(Asm::default().call(CALL, CHILD, 0, 0), outer);
+        parent.0.extend_from_slice(&tail);
+        let ctx = Context::mainnet().modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .with_db(database(&[(PARENT, 0, &parent), (CHILD, 0, &child)]));
+        let tx = TxEnv::builder().caller(SENDER).kind(TxKind::Call(PARENT)).gas_limit(1_000_000).build().unwrap();
+        let reference = ctx.clone().build_mainnet().transact(tx.clone()).unwrap();
+        let actual = GuillotineMiniEvm::try_new(ctx).unwrap().transact(tx).unwrap();
+        let expected = [SuccessReason::Stop, SuccessReason::Return, SuccessReason::SelfDestruct][outer as usize];
+        for result in [reference.result, actual.result] {
+            let ExecutionResult::Success {reason, ..} = result else {panic!("expected successful parent")};
+            proptest::prop_assert_eq!(reason, expected);
+        }
+    }
+}

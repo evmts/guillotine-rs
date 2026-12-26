@@ -154,6 +154,10 @@ extern "C" {
     /// Check if execution was successful (not reverted)
     pub fn evm_is_success(handle: *mut EvmHandle) -> bool;
 
+    /// STOP, RETURN or SELFDESTRUCT for a successful synchronous call.
+    /// Returns 256 when there is no completion, including after reset.
+    pub fn evm_completion_opcode(handle: *mut EvmHandle) -> u16;
+
     /// Get length of output data
     pub fn evm_get_output_len(handle: *mut EvmHandle) -> usize;
 
@@ -373,6 +377,35 @@ mod tests {
             assert!(evm_set_block_hash_loader(handle, None, null));
             assert_eq!(execute(), [0; 32]);
             evm_destroy(handle);
+        }
+    }
+
+    #[test]
+    fn completion_is_scoped_to_one_successful_call() {
+        // SAFETY: all buffers outlive each synchronous call. The handle is
+        // exclusively owned until destroyed after the final reset.
+        unsafe {
+            let h = evm_create(b"Cancun".as_ptr(), 6, 0);
+            assert!(!h.is_null());
+            let zeros = [0u8; 32];
+            let z = zeros.as_ptr();
+            for (code, expected) in [
+                (&[0x00][..], 0),
+                (&[0x5f, 0x5f, 0xf3][..], 0xf3),
+                (&[0x5f, 0x5f, 0xfd][..], 256),
+                (&[0x33, 0xff][..], 0xff),
+                (&[0xfe][..], 256),
+            ] {
+                assert_eq!(evm_completion_opcode(h), 256);
+                assert!(evm_set_bytecode(h, code.as_ptr(), code.len()));
+                assert!(evm_set_execution_context(h, 100_000, z, z, z, z, 0));
+                evm_set_blockchain_context(h, z, 1, 0, z, z, z, 30_000_000, z, z);
+                assert_eq!(evm_execute(h), expected != 256);
+                assert_eq!(evm_completion_opcode(h), expected);
+                evm_reset(h);
+            }
+            assert_eq!(evm_completion_opcode(h), 256);
+            evm_destroy(h);
         }
     }
 
