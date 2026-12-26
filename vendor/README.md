@@ -18,6 +18,7 @@
   and external balance, code size and code copy operations through
   `evm_set_account_loader`, distinguish missing accounts from present empty
   accounts for the legacy CALL surcharge and journal their creation,
+  expose committed deletions through `evm_balance_account_deleted`,
   omit destroyed legacy touches using `evm_legacy_touch_survives`,
   retain active precompile ranges across intermediate forks in
   `primitives/precompiles/root.zig`, look up recent block hashes through

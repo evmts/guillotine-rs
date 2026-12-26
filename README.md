@@ -88,7 +88,10 @@ on demand. Nested calls and the `BALANCE`, `EXTCODESIZE` and `EXTCODECOPY`
 instructions can read an external account without a prior call to it.
 `SELFDESTRUCT` loads its beneficiary before computing the new-account
 charge and adds the payout to that account's current balance. This covers
-the transfer and its execution cost. Full account deletion remains part of #2.
+the transfer and its execution cost. Before Cancun, committing a successful
+destruction removes the contract, including its code and storage, even when
+the old balance was zero. From Cancun, only contracts created in the same
+transaction are eligible for deletion. A reverted frame leaves no deletion.
 `BLOCKHASH` requests the previous 256 block hashes from `Database::block_hash`
 on demand. At height 256 the oldest eligible block is genesis. Other heights
 outside the history window return zero without touching the database.
@@ -164,7 +167,7 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 75 theorems across 2 modules, including account charges, successive payouts and CALL value arithmetic | `lake --dir formal build` |
+| Lean | 79 theorems across 2 modules, including account deletion, charges, successive payouts and CALL value arithmetic | `lake --dir formal build` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 28 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |

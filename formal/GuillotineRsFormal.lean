@@ -912,4 +912,31 @@ theorem successive_beneficiary_payments (stored first second : Nat) :
       stored + (first + second) := by
   simp [payBeneficiary, Nat.add_assoc]
 
+/-- A committed balance write always installs a map entry. Finalization
+    can remove it, whereas rollback removes the write from the journal. -/
+def finalBalanceEntry (cancun created destroyed : Bool) (balance : Nat) : Option Nat :=
+  if destroyed && (!cancun || created) then none else some balance
+
+/-- An absent original account needs no tombstone in the commit delta. -/
+def deletionDelta (present committed : Bool) (entry : Option Nat) : Bool :=
+  present && committed && entry.isNone
+
+theorem deletion_exact (present committed cancun created destroyed : Bool) (balance : Nat) :
+    deletionDelta present committed (finalBalanceEntry cancun created destroyed balance) =
+      (present && committed && destroyed && (!cancun || created)) := by
+  cases destroyed <;> cases cancun <;> cases created <;>
+    simp [deletionDelta, finalBalanceEntry]
+
+theorem surviving_zero_preserves_account (present committed : Bool) :
+    deletionDelta present committed (some 0) = false := by
+  simp [deletionDelta]
+
+theorem rollback_never_deletes (present : Bool) (entry : Option Nat) :
+    deletionDelta present false entry = false := by
+  simp [deletionDelta]
+
+theorem cancun_retains_existing_code (balance : Nat) :
+    finalBalanceEntry true false true balance = some balance := by
+  simp [finalBalanceEntry]
+
 end GuillotineRsFormal

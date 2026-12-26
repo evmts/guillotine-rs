@@ -1066,6 +1066,20 @@ export fn evm_next_balance_change(
     return false;
 }
 
+/// Every journaled balance write installs an entry, even for zero. Rollback
+/// pops reverted writes. Only final account deletion removes a surviving
+/// write's map entry in the synchronous, in-memory adapter.
+export fn evm_balance_account_deleted(handle: ?*EvmHandle, cursor: usize) bool {
+    const h = handle orelse return false;
+    const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
+    const result = ctx.result orelse return false;
+    if (!result.success or ctx.evm.host != null) return false;
+    const changes = ctx.evm.account_journal.items;
+    if (cursor == 0 or cursor > changes.len) return false;
+    const change = changes[cursor - 1];
+    return change.previous == .balance and !ctx.evm.balances.contains(change.address);
+}
+
 /// Does the last balance change identify an account still present on a
 /// pre-EIP-161 fork? A constructor can destroy its account before completion.
 export fn evm_legacy_touch_survives(handle: ?*EvmHandle, cursor: usize) bool {

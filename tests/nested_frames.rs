@@ -1901,3 +1901,36 @@ proptest::proptest! {
         proptest::prop_assert_eq!(result.words, vec![word(1), word(1), word(initial + first + second)]);
     }
 }
+
+proptest::proptest! {
+    #[test]
+    fn child_deletion_survives_commit_only_on_eligible_forks(
+        initial in 0u64..=u32::MAX as u64,
+        value in 0u64..=u32::MAX as u64,
+        cancun in proptest::bool::ANY,
+        rollback in proptest::bool::ANY,
+    ) {
+        use revm::{Database, DatabaseCommit};
+        let spec = if cancun { SpecId::CANCUN } else { SpecId::SHANGHAI };
+        let child = Asm::default().push(address_word(GRANDCHILD)).op(SELFDESTRUCT);
+        let parent = Asm::default().call(CALL, CHILD, value, 0);
+        let parent = if rollback { parent.push(word(0)).push(word(0)).op(REVERT) } else { parent.op(STOP) };
+        let mut db = database(&[(PARENT, value, &parent), (CHILD, initial, &child)]);
+        db.insert_account_storage(CHILD, word(55),word(91)).unwrap();
+        let ctx = Context::mainnet().modify_cfg_chained(|cfg| cfg.spec = spec).with_db(db.clone());
+        let tx = TxEnv::builder().caller(SENDER).kind(TxKind::Call(PARENT)).gas_limit(1_000_000).build().unwrap();
+        let expected = ctx.clone().build_mainnet().transact(tx.clone()).unwrap();
+        let mut adapter = GuillotineMiniEvm::try_new(ctx).unwrap();
+        let actual = adapter.transact(tx).unwrap();
+        proptest::prop_assert_eq!(actual.result.is_success(), !rollback);
+        db.commit(expected.state);
+        let committed = &mut adapter.ctx.journaled_state.database;
+        committed.commit(actual.state);
+        let account = db.basic(CHILD).unwrap();
+        proptest::prop_assert_eq!(account.is_none(), !cancun && !rollback);
+        proptest::prop_assert_eq!(committed.basic(CHILD).unwrap(), account);
+        proptest::prop_assert_eq!(committed.storage(CHILD, word(55)).unwrap(), db.storage(CHILD, word(55)).unwrap());
+        let balance = |db: &mut InMemoryDB| db.basic(GRANDCHILD).unwrap().unwrap_or_default().balance;
+        proptest::prop_assert_eq!(balance(committed), balance(&mut db));
+    }
+}

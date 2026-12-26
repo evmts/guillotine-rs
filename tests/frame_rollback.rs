@@ -33,6 +33,7 @@ struct Outcome {
     output: Option<Bytes>,
     logs: Vec<Log>,
     storage: BTreeMap<(Address, U256), U256>,
+    deleted: std::collections::BTreeSet<Address>,
     gas_used: u64,
     gas_refunded: u64,
 }
@@ -53,6 +54,11 @@ fn outcome(ResultAndState { result, state }: ResultAndState, base_gas: u64) -> O
     Outcome {
         output: result.output().cloned(),
         logs: result.logs().to_vec(),
+        deleted: state
+            .iter()
+            .filter(|(_, a)| a.is_selfdestructed())
+            .map(|(addr, _)| *addr)
+            .collect(),
         storage: state
             .iter()
             .flat_map(|(address, account)| {

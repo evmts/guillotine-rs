@@ -471,6 +471,21 @@ where
                     }
                     let value = types::u256_from_be_bytes(&balance);
                     let before = db.basic(addr).map_err(EvmAdapterError::Db)?;
+                    // A zero balance alone does not remove code and storage on commit.
+                    // SAFETY: the handle and post-read cursor have not changed since
+                    // the successful balance read. No buffers are borrowed.
+                    if unsafe { ffi::evm_balance_account_deleted(self.handle, cursor) } {
+                        // A created and deleted account absent from the original
+                        // database has no persistent state to remove.
+                        if let Some(mut info) = before {
+                            info.balance = U256::ZERO;
+                            let mut account = Account::from(info);
+                            account.mark_touch();
+                            account.mark_selfdestruct();
+                            state.insert(addr, account);
+                        }
+                        continue;
+                    }
                     // Before EIP-161 even a zero-value CALL can create an empty account.
                     // SAFETY: same live handle and cursor as the successful iterator read.
                     let created_empty = before.is_none()

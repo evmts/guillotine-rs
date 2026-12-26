@@ -1706,3 +1706,96 @@ fn selfdestruct_empty_beneficiary_cost_requires_value_from_spurious_dragon() {
         }
     }
 }
+
+/// A balance of zero alone cannot tell a database to remove code and storage.
+fn check_deletion(spec: SpecId, initial: u64, beneficiary: Address) {
+    use revm::{Database, DatabaseCommit, ExecuteEvm, MainBuilder};
+    let mut db = InMemoryDB::default();
+    let mut code = vec![0x73];
+    code.extend_from_slice(beneficiary.as_slice());
+    code.push(0xff);
+    db.insert_account_info(
+        CONTRACT,
+        AccountInfo {
+            nonce: 3,
+            balance: U256::from(initial),
+            ..Default::default()
+        }
+        .with_code(Bytecode::new_raw(code.into())),
+    );
+    let slot = U256::from(9001);
+    db.insert_account_storage(CONTRACT, slot, U256::from(42))
+        .unwrap();
+    let ctx = Context::mainnet()
+        .modify_cfg_chained(|cfg| cfg.spec = spec)
+        .modify_block_chained(|b| b.basefee = 0)
+        .with_db(db.clone());
+    let tx = TxEnv::builder()
+        .caller(FIRST_SENDER)
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .gas_price(0)
+        .build()
+        .unwrap();
+    let expected = ctx.clone().build_mainnet().transact(tx.clone()).unwrap();
+    let mut adapter = GuillotineMiniEvm::try_new(ctx).unwrap();
+    let actual = adapter.transact(tx).unwrap();
+    let case = format!("{spec:?}, balance={initial}, beneficiary={beneficiary}");
+    assert!(
+        expected.result.is_success() && actual.result.is_success(),
+        "{case}"
+    );
+    assert_eq!(
+        expected.state[&CONTRACT].is_selfdestructed(),
+        spec < SpecId::CANCUN
+    );
+    let actual_db = &mut adapter.ctx.journaled_state.database;
+    actual_db.commit(actual.state);
+    db.commit(expected.state);
+    assert_eq!(
+        actual_db.basic(CONTRACT).unwrap(),
+        db.basic(CONTRACT).unwrap(),
+        "{case}"
+    );
+    assert_eq!(
+        actual_db.storage(CONTRACT, slot).unwrap(),
+        db.storage(CONTRACT, slot).unwrap(),
+        "{case}"
+    );
+}
+
+#[test]
+fn deletion_after_commit_even_if_the_balance_was_zero() {
+    for spec in [
+        SpecId::FRONTIER,
+        SpecId::SPURIOUS_DRAGON,
+        SpecId::BERLIN,
+        SpecId::LONDON,
+        SpecId::SHANGHAI,
+    ] {
+        check_deletion(spec, 0, SECOND_SENDER);
+    }
+}
+
+#[test]
+fn deletion_after_commit_when_paying_another_account() {
+    for spec in [SpecId::HOMESTEAD, SpecId::TANGERINE, SpecId::SHANGHAI] {
+        check_deletion(spec, 7, SECOND_SENDER);
+    }
+}
+
+#[test]
+fn deletion_after_commit_when_paying_self() {
+    check_deletion(SpecId::SHANGHAI, 7, CONTRACT);
+}
+
+#[test]
+fn deletion_after_commit_spares_preexisting_contracts_from_cancun() {
+    for spec in [SpecId::CANCUN, SpecId::PRAGUE] {
+        for initial in [0, 7] {
+            for beneficiary in [CONTRACT, SECOND_SENDER] {
+                check_deletion(spec, initial, beneficiary);
+            }
+        }
+    }
+}

@@ -289,6 +289,10 @@ extern "C" {
         value_out: *mut u8,
     ) -> bool;
 
+    /// Query final deletion for the balance entry just returned. A zero
+    /// balance in a surviving account is distinct from a deleted account.
+    pub fn evm_balance_account_deleted(handle: *mut EvmHandle, cursor: usize) -> bool;
+
     /// Check whether the account reported by the previous balance change
     /// survives on a pre-Spurious Dragon fork. Pass the post-read cursor.
     pub fn evm_legacy_touch_survives(handle: *mut EvmHandle, cursor: usize) -> bool;
