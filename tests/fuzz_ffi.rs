@@ -487,6 +487,11 @@ fn fuzz_raw_ffi_boundary_safety() {
             None,
             ptr::null_mut()
         ));
+        assert!(!ffi::evm_set_block_hash_loader(
+            ptr::null_mut(),
+            None,
+            ptr::null_mut()
+        ));
         assert!(!ffi::evm_set_account_loader(
             ptr::null_mut(),
             None,

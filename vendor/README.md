@@ -13,7 +13,8 @@
   through `evm_next_balance_change`, load absent storage slots
   through `evm_set_storage_loader`, load missing account data for nested calls
   and external balance, code size and code copy operations through
-  `evm_set_account_loader`, restore failed nested frames through
+  `evm_set_account_loader`, look up recent block hashes through
+  `evm_set_block_hash_loader`, restore failed nested frames through
   one checkpoint, retain the final async frame through result extraction,
   preserve the caller's value under `DELEGATECALL`, and load
   creation targets before checking their nonce, code and balance. Both creation

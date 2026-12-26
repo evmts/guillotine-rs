@@ -113,6 +113,14 @@ pub fn Evm(comptime config: EvmConfig) type {
         /// Loader for accounts absent from `code`. See `loadAccount`.
         account_loader: ?AccountLoader = null,
 
+        /// Optional synchronous source for the previous 256 block hashes.
+        block_hash_loader: ?BlockHashLoader = null,
+
+        pub const BlockHashLoader = struct {
+            context: ?*anyopaque,
+            load: *const fn (?*anyopaque, u64, *[32]u8) callconv(.c) bool,
+        };
+
         /// Initialize a new EVM instance
         /// Config provides defaults, but hardfork can be overridden at runtime
         pub fn init(self: *Self, allocator: std.mem.Allocator, h: ?host.HostInterface, hardfork: ?Hardfork, block_context: ?BlockContext, log_level: ?log.LogLevel) void {

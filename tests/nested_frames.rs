@@ -182,10 +182,17 @@ fn run(label: &str, db: InMemoryDB, value: u64) -> Outcome {
 }
 
 fn run_at(spec: SpecId, label: &str, db: InMemoryDB, value: u64) -> Outcome {
+    run_at_height(spec, label, db, value, 0)
+}
+
+fn run_at_height(spec: SpecId, label: &str, db: InMemoryDB, value: u64, height: u64) -> Outcome {
     let ctx = || {
         Context::mainnet()
             .modify_cfg_chained(|cfg| cfg.spec = spec)
-            .modify_block_chained(|block| block.basefee = 0)
+            .modify_block_chained(|block| {
+                block.basefee = 0;
+                block.number = word(height);
+            })
             .with_db(db.clone())
     };
     let tx = TxEnv::builder()
@@ -1159,4 +1166,93 @@ fn self_transfer_and_recipient_overflow_do_not_wrap_balances() {
         assert_eq!(outcome.result.is_success(), target == SENDER);
         assert!(outcome.state.is_empty());
     }
+}
+
+const BLOCKHASH: u8 = 0x40;
+
+/// Arbitrary full-width bytes, distinct per block. Not a real hash.
+fn stored_hash(block: u64) -> U256 {
+    U256::from_limbs([
+        !block,
+        block ^ 0x0123_4567_89ab_cdef,
+        !block.rotate_left(20),
+        !block,
+    ])
+}
+
+/// Run BLOCKHASH over `cases` (input, in range) in a nested frame at block `current`.
+fn check_nested_blockhash(current: u64, cases: &[(U256, bool)]) {
+    let len = cases.len() as u64;
+    let child = cases
+        .iter()
+        .zip(0u64..)
+        .fold(Asm::default(), |asm, ((input, _), index)| {
+            asm.push(*input).op(BLOCKHASH).save(index)
+        })
+        .finish(RETURN, len);
+    let expected = cases
+        .iter()
+        .map(|(input, valid)| {
+            if *valid {
+                stored_hash(input.as_limbs()[0])
+            } else {
+                U256::ZERO
+            }
+        })
+        .collect::<Vec<_>>();
+
+    for op in [CALL, DELEGATECALL, STATICCALL] {
+        let parent = Asm::default()
+            .call(op, CHILD, 0, 0)
+            .op(0x50)
+            .push(word(len * 32))
+            .push(U256::ZERO)
+            .push(U256::ZERO)
+            .op(RETURNDATACOPY)
+            .finish(RETURN, len);
+        let mut db = database(&[(PARENT, 0, &parent), (CHILD, 0, &child)]);
+        // Store a value for rejected inputs too, at their low 64 bits, so a
+        // missing guard or a truncated input returns nonzero.
+        for (input, _) in cases {
+            let block = input.as_limbs()[0];
+            db.cache
+                .block_hashes
+                .insert(word(block), B256::new(stored_hash(block).to_be_bytes()));
+        }
+        let label = format!("nested blockhash {op:#x} at {current}");
+        let out = run_at_height(SpecId::CANCUN, &label, db, 0, current);
+        assert_eq!(out.words, expected, "{label}");
+    }
+}
+
+#[test]
+fn nested_blockhash_reads_stored_values_only_within_the_previous_256_blocks() {
+    let current = 0x2_0000_0003u64; // Wider than 32 bits.
+    check_nested_blockhash(
+        current,
+        &[
+            (word(current - 1), true),
+            (word(current - 128), true),
+            (word(current - 256), true),
+            (word(current - 257), false),
+            (word(current), false),
+            (word(current + 1), false),
+            (U256::ZERO, false),
+            (U256::from_limbs([current - 1, 1, 0, 0]), false),
+            (U256::from_limbs([current - 1, 0, 0, 1]), false),
+            (U256::MAX, false),
+        ],
+    );
+}
+
+#[test]
+fn nested_blockhash_handles_the_first_257_blocks() {
+    check_nested_blockhash(u64::MAX, &[(word(u64::MAX - 1), true), (U256::MAX, false)]);
+    check_nested_blockhash(0, &[(word(0), false), (word(1), false)]);
+    check_nested_blockhash(1, &[(word(0), true), (word(1), false)]);
+    check_nested_blockhash(
+        256,
+        &[(word(0), true), (word(255), true), (word(256), false)],
+    );
+    check_nested_blockhash(257, &[(word(0), false), (word(1), true), (word(256), true)]);
 }

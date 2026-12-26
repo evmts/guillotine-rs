@@ -57,6 +57,39 @@ fn run_binary_opcode(opcode: u8, top: [u8; 32], second: [u8; 32]) -> Vec<u8> {
 
 proptest! {
     #[test]
+    fn blockhash_matches_revm_and_the_history_window(
+        current in 257..=u64::MAX,
+        distance in 0u64..=300,
+        wide in any::<bool>(),
+        stored in any::<[u8;32]>(),
+    ) {
+        let low = current.saturating_sub(distance);
+        let query = U256::from_limbs([low, u64::from(wide), 0, 0]);
+        let address = address!("1000000000000000000000000000000000000000");
+        let mut code = vec![0x7f]; // PUSH32
+        code.extend_from_slice(&query.to_be_bytes::<32>());
+        code.extend_from_slice(&[0x40, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]);
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(address, AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from(code))));
+        // A premature cast aliases the low 64 bits to a real database entry.
+        db.cache.block_hashes.insert(U256::from(low), stored.into());
+        let ctx = || Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|b| {
+                b.number = U256::from(current);
+                b.basefee = 0;
+            })
+            .with_db(db.clone());
+        let tx = TxEnv::builder().kind(TxKind::Call(address)).gas_limit(100_000).build().unwrap();
+        let actual = GuillotineMiniEvm::try_new(ctx()).unwrap().transact(tx.clone()).unwrap().result;
+        let reference = ctx().build_mainnet().transact(tx).unwrap().result;
+        let expected = if !wide && (current - 256..current).contains(&low) { stored } else { [0;32] };
+        prop_assert!(actual.is_success() && reference.is_success());
+        prop_assert_eq!(actual.output(), reference.output());
+        prop_assert_eq!(actual.output().unwrap().as_ref(), expected.as_slice());
+    }
+
+    #[test]
     fn call_value_matches_checked_word_arithmetic(
         sender in any::<[u8;32]>(), recipient in any::<[u8;32]>(), amount in any::<[u8;32]>(),
         same in any::<bool>(),

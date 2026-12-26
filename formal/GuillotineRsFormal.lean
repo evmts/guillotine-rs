@@ -454,6 +454,7 @@ structure ExecutionState where
   gasRefund : Nat
   storageLoaderInstalled : Bool
   accountLoaderInstalled : Bool
+  blockHashLoaderInstalled : Bool
   deriving DecidableEq, Repr
 
 /-- Clean post-init / post-reset state for a given hardfork. -/
@@ -470,7 +471,8 @@ def freshState (hf : NativeHardfork) : ExecutionState :=
     code := []
     gasRefund := 0
     storageLoaderInstalled := false
-    accountLoaderInstalled := false }
+    accountLoaderInstalled := false
+    blockHashLoaderInstalled := false }
 
 /-- Model of `export fn evm_reset(handle)` (`vendor/guillotine-mini/root_c.zig:153-172`). -/
 def evmReset (s : ExecutionState) : ExecutionState :=
@@ -494,8 +496,9 @@ theorem evmReset_clears_account_and_loader_state (s : ExecutionState) :
     (evmReset s).code = [] ∧
     (evmReset s).gasRefund = 0 ∧
     (evmReset s).storageLoaderInstalled = false ∧
-    (evmReset s).accountLoaderInstalled = false := by
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    (evmReset s).accountLoaderInstalled = false ∧
+    (evmReset s).blockHashLoaderInstalled = false := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem evmReset_idempotent (s : ExecutionState) :
     evmReset (evmReset s) = evmReset s := rfl
@@ -726,5 +729,29 @@ theorem transfer_bounded (s r v a b : Nat) (hs : s < 2^256) (hr : r < 2^256)
   · simp at h
     omega
   · contradiction
+
+/-- Height guard used before the historical block lookup in handlers_block.zig. -/
+def BlockhashAllowed (requested current : Nat) : Prop :=
+  requested < current ∧ current - requested ≤ 256
+
+theorem blockhashAllowed_iff_interval (r c : Nat) :
+    BlockhashAllowed r c ↔ c - 256 ≤ r ∧ r < c := by
+  unfold BlockhashAllowed; omega
+
+/-- At genesis, no block is available. -/
+theorem blockhash_at_genesis (r : Nat) : ¬ BlockhashAllowed r 0 := by
+  unfold BlockhashAllowed; omega
+
+/-- Block 0 is available exactly from heights 1 through 256. -/
+theorem blockhash_of_genesis (c : Nat) :
+    BlockhashAllowed 0 c ↔ 1 ≤ c ∧ c ≤ 256 := by
+  unfold BlockhashAllowed; omega
+
+/-- An allowed request converts to `u64` without truncation. -/
+theorem blockhash_u64_sound (r : Nat) (c : UInt64)
+    (h : BlockhashAllowed r c.toNat) : (UInt64.ofNat r).toNat = r := by
+  have hc : c.toNat < 2 ^ 64 := c.toNat_lt
+  unfold BlockhashAllowed at h
+  exact Nat.mod_eq_of_lt (show r < 2 ^ 64 by omega)
 
 end GuillotineRsFormal

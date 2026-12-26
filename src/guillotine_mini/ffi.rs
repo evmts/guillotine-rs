@@ -30,6 +30,13 @@ pub type AccountLoader = unsafe extern "C" fn(
     code_len_out: *mut usize,
 ) -> bool;
 
+/// Write the 32 bytes of a stored block hash, or return false on a database error.
+pub type BlockHashLoader = unsafe extern "C" fn(
+    context: *mut std::ffi::c_void,
+    number: u64,
+    hash_out: *mut [u8; 32],
+) -> bool;
+
 extern "C" {
     /// Create a new EVM instance
     ///
@@ -188,6 +195,14 @@ extern "C" {
         context: *mut std::ffi::c_void,
     ) -> bool;
 
+    /// Supply recent block hashes synchronously during execution. Without a
+    /// callback, BLOCKHASH returns zero. Pass None to disable, or use evm_reset.
+    pub fn evm_set_block_hash_loader(
+        handle: *mut EvmHandle,
+        callback: Option<BlockHashLoader>,
+        context: *mut std::ffi::c_void,
+    ) -> bool;
+
     /// Get storage value
     ///
     /// # Parameters
@@ -291,6 +306,44 @@ extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_and_explicit_detach_clear_block_hash_loader() {
+        unsafe extern "C" fn load(_: *mut std::ffi::c_void, n: u64, out: *mut [u8; 32]) -> bool {
+            // SAFETY: the native callback provides an exclusive 32-byte output.
+            unsafe { *out = [0xa5; 32] };
+            n == 0
+        }
+
+        let zeros = [0u8; 32];
+        let code = [0x5f, 0x40, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3];
+        let null = std::ptr::null_mut();
+        // SAFETY: the handle is exclusively owned, all input buffers outlive
+        // execution, and the callback ignores its null context.
+        unsafe {
+            let handle = evm_create(b"Cancun".as_ptr(), 6, 0);
+            assert!(!handle.is_null());
+            let execute = || {
+                let z = zeros.as_ptr();
+                assert!(evm_set_bytecode(handle, code.as_ptr(), code.len()));
+                assert!(evm_set_execution_context(handle, 100_000, z, z, z, z, 0));
+                evm_set_blockchain_context(handle, z, 1, 0, z, z, z, 30_000_000, z, z);
+                assert!(evm_execute(handle) && evm_is_success(handle));
+                let mut out = [0xff; 32];
+                assert_eq!(evm_get_output(handle, out.as_mut_ptr(), out.len()), 32);
+                out
+            };
+            assert!(evm_set_block_hash_loader(handle, Some(load), null));
+            assert_eq!(execute(), [0xa5; 32]);
+            evm_reset(handle);
+            assert_eq!(execute(), [0; 32]);
+            evm_reset(handle);
+            assert!(evm_set_block_hash_loader(handle, Some(load), null));
+            assert!(evm_set_block_hash_loader(handle, None, null));
+            assert_eq!(execute(), [0; 32]);
+            evm_destroy(handle);
+        }
+    }
 
     #[test]
     fn test_ffi_create_destroy() {

@@ -580,72 +580,78 @@ fn all_supported_hardforks_construct_cleanly() {
     }
 }
 
+use guillotine_rs::EvmAdapterError;
+use revm::{
+    database_interface::{DBErrorMarker, Database},
+    primitives::{B256, U256},
+};
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TestDbError(&'static str);
+
+impl fmt::Display for TestDbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for TestDbError {}
+impl DBErrorMarker for TestDbError {}
+
+#[derive(Clone, Copy)]
+enum FailMode {
+    None,
+    Basic(Address),
+    CodeByHash,
+    BlockHash,
+    Storage(Address, U256),
+}
+
+struct FaultyDb {
+    inner: InMemoryDB,
+    fail: FailMode,
+    reads: Vec<u64>,
+}
+
+impl Database for FaultyDb {
+    type Error = TestDbError;
+
+    fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
+        if let FailMode::Basic(target) = self.fail {
+            if address == target {
+                return Err(TestDbError("basic failed"));
+            }
+        }
+        Ok(self.inner.basic(address).unwrap())
+    }
+
+    fn code_by_hash(&mut self, code_hash: B256) -> Result<Bytecode, Self::Error> {
+        if matches!(self.fail, FailMode::CodeByHash) {
+            return Err(TestDbError("code_by_hash failed"));
+        }
+        Ok(self.inner.code_by_hash(code_hash).unwrap())
+    }
+
+    fn storage(&mut self, address: Address, index: U256) -> Result<U256, Self::Error> {
+        if let FailMode::Storage(target, slot) = self.fail {
+            if address == target && index == slot {
+                return Err(TestDbError("storage failed"));
+            }
+        }
+        Ok(self.inner.storage(address, index).unwrap())
+    }
+
+    fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
+        self.reads.push(number);
+        if matches!(self.fail, FailMode::BlockHash) {
+            return Err(TestDbError("block_hash failed"));
+        }
+        Ok(self.inner.block_hash(number).unwrap())
+    }
+}
+
 #[test]
 fn database_errors_propagate_from_basic_code_and_loaders() {
-    use guillotine_rs::EvmAdapterError;
-    use revm::{
-        database_interface::{DBErrorMarker, Database},
-        primitives::{B256, U256},
-    };
-    use std::fmt;
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct TestDbError(&'static str);
-
-    impl fmt::Display for TestDbError {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(self.0)
-        }
-    }
-    impl std::error::Error for TestDbError {}
-    impl DBErrorMarker for TestDbError {}
-
-    #[derive(Clone, Copy)]
-    enum FailMode {
-        None,
-        Basic(Address),
-        CodeByHash,
-        Storage(Address, U256),
-    }
-
-    struct FaultyDb {
-        inner: InMemoryDB,
-        fail: FailMode,
-    }
-
-    impl Database for FaultyDb {
-        type Error = TestDbError;
-
-        fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
-            if let FailMode::Basic(target) = self.fail {
-                if address == target {
-                    return Err(TestDbError("basic failed"));
-                }
-            }
-            Ok(self.inner.basic(address).unwrap())
-        }
-
-        fn code_by_hash(&mut self, code_hash: B256) -> Result<Bytecode, Self::Error> {
-            if matches!(self.fail, FailMode::CodeByHash) {
-                return Err(TestDbError("code_by_hash failed"));
-            }
-            Ok(self.inner.code_by_hash(code_hash).unwrap())
-        }
-
-        fn storage(&mut self, address: Address, index: U256) -> Result<U256, Self::Error> {
-            if let FailMode::Storage(target, slot) = self.fail {
-                if address == target && index == slot {
-                    return Err(TestDbError("storage failed"));
-                }
-            }
-            Ok(self.inner.storage(address, index).unwrap())
-        }
-
-        fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
-            Ok(self.inner.block_hash(number).unwrap())
-        }
-    }
-
     let callee = address!("2000000000000000000000000000000000000000");
     // Caller: STATICCALL(gas, callee, 0, 0, 0, 0); POP; SLOAD(5); STOP
     let mut caller_code = vec![0x5f, 0x5f, 0x5f, 0x5f, 0x73];
@@ -681,6 +687,7 @@ fn database_errors_propagate_from_basic_code_and_loaders() {
     let ctx = Context::mainnet()
         .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
         .with_db(FaultyDb {
+            reads: Vec::new(),
             inner: base.clone(),
             fail: FailMode::Basic(CONTRACT),
         });
@@ -729,6 +736,7 @@ fn database_errors_propagate_from_basic_code_and_loaders() {
         let ctx = Context::mainnet()
             .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
             .with_db(FaultyDb {
+                reads: Vec::new(),
                 inner: db,
                 fail: FailMode::Basic(callee),
             });
@@ -1350,5 +1358,83 @@ fn third_party_balance_is_cold_then_warm_without_a_call() {
         let output = U256::from(22).to_be_bytes::<32>().to_vec();
         let cases = [(FIRST_SENDER, output, 23 + first + second)];
         assert_sender_calls_match_revm(spec, CONTRACT, &code, cases);
+    }
+}
+
+#[test]
+fn blockhash_distinguishes_database_errors_from_out_of_window_zero() {
+    const FIXTURE: B256 = B256::new([0xab; 32]);
+    const BLOCK: u64 = 1_000;
+
+    // return BLOCKHASH(calldata[0..32])
+    let code = Bytes::from_static(&[0x5f, 0x35, 0x40, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]);
+    let mut inner = InMemoryDB::default();
+    inner.insert_account_info(
+        CONTRACT,
+        AccountInfo::default().with_code(Bytecode::new_raw(code)),
+    );
+    let ctx = Context::mainnet()
+        .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+        .modify_block_chained(|block| block.number = U256::from(BLOCK))
+        .with_db(FaultyDb {
+            inner,
+            fail: FailMode::BlockHash,
+            reads: Vec::new(),
+        });
+    let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+    let query = |height: U256| {
+        TxEnv::builder()
+            .kind(TxKind::Call(CONTRACT))
+            .gas_limit(100_000)
+            .data(Bytes::copy_from_slice(&height.to_be_bytes::<32>()))
+            .build()
+            .unwrap()
+    };
+
+    // Both window edges: a fault surfaces, then clearing it recovers the same EVM.
+    for height in [BLOCK - 256, BLOCK - 1] {
+        evm.ctx.journaled_state.database.fail = FailMode::BlockHash;
+        assert_eq!(
+            evm.transact(query(U256::from(height))).unwrap_err(),
+            EvmAdapterError::Db(TestDbError("block_hash failed")),
+            "height {height}"
+        );
+        let reads = std::mem::take(&mut evm.ctx.journaled_state.database.reads);
+        assert_eq!(reads, [height], "one failed read");
+
+        evm.ctx.journaled_state.database.fail = FailMode::None;
+        evm.ctx
+            .journaled_state
+            .database
+            .inner
+            .cache
+            .block_hashes
+            .insert(U256::from(height), FIXTURE);
+        let result = evm.transact(query(U256::from(height))).unwrap().result;
+        assert!(result.is_success(), "{result:?}");
+        assert_eq!(result.output().unwrap().as_ref(), FIXTURE.as_slice());
+        let reads = std::mem::take(&mut evm.ctx.journaled_state.database.reads);
+        assert_eq!(reads, [height], "one successful read after reset");
+    }
+
+    // Invalid heights return zero without touching the still-faulty database.
+    evm.ctx.journaled_state.database.fail = FailMode::BlockHash;
+    for height in [
+        U256::ZERO,
+        U256::from(BLOCK - 257),
+        U256::from(BLOCK),
+        U256::from(BLOCK + 1),
+        U256::from(u64::MAX),
+        // Truncates to an in-window height if cast to u64.
+        (U256::from(1) << 64) + U256::from(BLOCK - 1),
+        U256::MAX,
+    ] {
+        let result = evm.transact(query(height)).unwrap().result;
+        assert!(result.is_success(), "height {height}: {result:?}");
+        assert_eq!(result.output().unwrap().as_ref(), B256::ZERO.as_slice());
+        assert!(
+            evm.ctx.journaled_state.database.reads.is_empty(),
+            "height {height} read the database"
+        );
     }
 }

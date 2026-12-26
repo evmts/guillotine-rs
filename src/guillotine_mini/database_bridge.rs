@@ -158,13 +158,9 @@ pub unsafe fn sync_storage_slots_to_ffi<DB: Database>(
     Ok(())
 }
 
-/// Native loader context that reads absent storage slots and accounts from a
-/// REVM database.
-///
-/// Pass a pointer to this value with [`StorageLoader::load`] to
-/// `evm_set_storage_loader` and with [`StorageLoader::load_account`] to
-/// `evm_set_account_loader`. The first database error stops further loads and
-/// is kept for the caller.
+/// Stack context shared by the synchronous storage, account and block hash
+/// callbacks. The first database error stops further loads and is kept for
+/// the caller. All callbacks must be unregistered before this value moves.
 pub struct StorageLoader<'a, DB: Database> {
     db: &'a mut DB,
     error: Option<DB::Error>,
@@ -231,6 +227,35 @@ impl<'a, DB: Database> StorageLoader<'a, DB> {
             *code_len_out = loader.code.len();
         }
         true
+    }
+
+    /// Read the requested block hash without reversing its byte order.
+    ///
+    /// # Safety
+    /// `context` must point to a live, exclusively borrowed `StorageLoader<DB>`
+    /// and `hash_out` to a disjoint writable 32-byte buffer. The database must
+    /// not unwind across the C ABI.
+    pub unsafe extern "C" fn load_block_hash(
+        context: *mut std::ffi::c_void,
+        number: u64,
+        hash_out: *mut [u8; 32],
+    ) -> bool {
+        // SAFETY: the synchronous caller guarantees the pointer contract above.
+        let loader = unsafe { &mut *context.cast::<Self>() };
+        if loader.error.is_some() {
+            return false;
+        }
+        match loader.db.block_hash(number) {
+            Ok(hash) => {
+                // SAFETY: the native frame supplied exactly 32 writable bytes.
+                unsafe { *hash_out = hash.0 };
+                true
+            }
+            Err(error) => {
+                loader.error = Some(error);
+                false
+            }
+        }
     }
 
     /// Return the first database error raised by a load.

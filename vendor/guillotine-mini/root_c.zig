@@ -615,6 +615,19 @@ export fn evm_set_account_loader(
     return true;
 }
 
+/// Supply a historical block hash on demand. The callback writes 32 bytes
+/// or returns false. A null callback or evm_reset clears the loader.
+export fn evm_set_block_hash_loader(
+    handle: ?*EvmHandle,
+    callback: ?*const fn (?*anyopaque, u64, *[32]u8) callconv(.c) bool,
+    context: ?*anyopaque,
+) bool {
+    const h = handle orelse return false;
+    const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
+    ctx.evm.block_hash_loader = if (callback) |load| .{ .context = context, .load = load } else null;
+    return true;
+}
+
 /// Get storage value for an address
 export fn evm_get_storage(
     handle: ?*EvmHandle,

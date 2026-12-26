@@ -13,14 +13,19 @@ pub fn Handlers(FrameType: type) type {
             const evm = frame.getEvm();
             try frame.consumeGas(GasConstants.GasExtStep);
             const block_number = try frame.popStack();
-            // Simple mock: return a hash based on block number
+            // Compare the full stack word before narrowing a valid past height.
             const current_block = evm.block_context.block_number;
-            if (block_number >= current_block or current_block > block_number + 256) {
-                try frame.pushStack(0);
-            } else {
-                // Mock hash based on block number
-                try frame.pushStack(block_number * 0x123456789abcdef);
+            var value: u256 = 0;
+            if (block_number < current_block and current_block - block_number <= 256) {
+                if (evm.block_hash_loader) |loader| {
+                    var bytes: [32]u8 = undefined;
+                    if (!loader.load(loader.context, @intCast(block_number), &bytes)) {
+                        return error.StorageError;
+                    }
+                    value = std.mem.readInt(u256, &bytes, .big);
+                }
             }
+            try frame.pushStack(value);
             frame.pc += 1;
         }
 

@@ -314,28 +314,35 @@ where
         // Execute, loading each storage slot and each call target from the
         // database on first access.
         let mut loader = database_bridge::StorageLoader::new(self.ctx.journaled_state.db_mut());
-        // SAFETY: `loader` outlives execution, and both loaders are cleared before it drops.
+        // SAFETY: `loader` outlives execution, and all loaders are cleared before it drops.
         let completed = unsafe {
             let context = (&raw mut loader).cast();
-            if !ffi::evm_set_storage_loader(
+            let result = if !ffi::evm_set_storage_loader(
                 self.handle,
                 Some(database_bridge::StorageLoader::<DB>::load),
                 context,
             ) {
-                return Err(EvmAdapterError::Ffi("evm_set_storage_loader"));
-            }
-            if !ffi::evm_set_account_loader(
+                Err(EvmAdapterError::Ffi("evm_set_storage_loader"))
+            } else if !ffi::evm_set_account_loader(
                 self.handle,
                 Some(database_bridge::StorageLoader::<DB>::load_account),
                 context,
             ) {
-                ffi::evm_set_storage_loader(self.handle, None, std::ptr::null_mut());
-                return Err(EvmAdapterError::Ffi("evm_set_account_loader"));
-            }
-            let completed = ffi::evm_execute(self.handle) || ffi::evm_has_result(self.handle);
-            ffi::evm_set_storage_loader(self.handle, None, std::ptr::null_mut());
+                Err(EvmAdapterError::Ffi("evm_set_account_loader"))
+            } else if !ffi::evm_set_block_hash_loader(
+                self.handle,
+                Some(database_bridge::StorageLoader::<DB>::load_block_hash),
+                context,
+            ) {
+                Err(EvmAdapterError::Ffi("evm_set_block_hash_loader"))
+            } else {
+                Ok(ffi::evm_execute(self.handle) || ffi::evm_has_result(self.handle))
+            };
+            // Also covers a failure partway through registration.
+            ffi::evm_set_block_hash_loader(self.handle, None, std::ptr::null_mut());
             ffi::evm_set_account_loader(self.handle, None, std::ptr::null_mut());
-            completed
+            ffi::evm_set_storage_loader(self.handle, None, std::ptr::null_mut());
+            result?
         };
         if let Some(error) = loader.into_error() {
             return Err(EvmAdapterError::Db(error));

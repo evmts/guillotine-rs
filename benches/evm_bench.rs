@@ -240,6 +240,39 @@ fn main() {
         }));
     }
 
+    // Reused handle, one historical read and a 32-byte return.
+    {
+        let mut history = db.clone();
+        let stored = revm::primitives::B256::repeat_byte(0xa3);
+        history.cache.block_hashes.insert(U256::ZERO, stored);
+        history.insert_account_info(
+            contract_stop,
+            AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from_static(&[
+                0x5f, 0x40, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3,
+            ]))),
+        );
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|b| b.number = U256::from(1))
+            .with_db(history);
+        let reference = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|b| b.number = U256::from(1))
+            .with_db(ctx.journaled_state.database.clone())
+            .build_mainnet()
+            .transact(tx_stop.clone())
+            .unwrap();
+        let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+        let probe = evm.transact(tx_stop.clone()).unwrap();
+        assert!(probe.result.is_success() && reference.result.is_success());
+        assert_eq!(probe.result.output(), reference.result.output());
+        assert_eq!(probe.result.logs(), reference.result.logs());
+        assert_eq!(probe.result.output().unwrap().as_ref(), stored.as_slice());
+        results.push(run_bench("blockhash_return", iters, || {
+            evm.transact(black_box(tx_stop.clone())).unwrap().result
+        }));
+    }
+
     // 5. Upstream REVM baseline on identical arithmetic ADD + MSTORE + RETURN
     let revm_add_stats = {
         let mut revm_evm = Context::mainnet()

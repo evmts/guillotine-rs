@@ -80,7 +80,11 @@ exposes the effective transaction price through `GASPRICE`, forwards EIP-2930
 access lists and EIP-4844 blob versioned hashes, reads the
 caller and destination from the REVM database, and loads storage slots
 on demand. Nested calls and the `BALANCE`, `EXTCODESIZE` and `EXTCODECOPY`
-instructions can read an external account without a prior call to it. Use REVM itself for full transaction
+instructions can read an external account without a prior call to it.
+`BLOCKHASH` requests the previous 256 block hashes from `Database::block_hash`
+on demand. At height 256 the oldest eligible block is genesis. Other heights
+outside the history window return zero without touching the database.
+Use REVM itself for full transaction
 validation, fee and nonce accounting, contract creation, and complete state
 access. Remaining parity items (top-level contract creation, full transaction
 accounting, and custom native configuration) are tracked in
@@ -137,7 +141,7 @@ PROPTEST_CASES=1024 cargo test --locked --test properties
 ### Benchmarks
 
 [`benches/evm_bench.rs`](benches/evm_bench.rs) measures EVM init/drop, `evm_reset`
-reuse, arithmetic execution, `SSTORE`/`SLOAD` + state diff extraction, and
+reuse, historical block lookups, arithmetic execution, `SSTORE`/`SLOAD` + state diff extraction, and
 REVM-adapter overhead with warmup and sorted `p50`/`p95`/`p99`/`ops/sec` reporting.
 [`benches/transaction.rs`](benches/transaction.rs) measures end-to-end adapter
 construction + `ADD` latency.
@@ -152,11 +156,11 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 51 theorems across 2 modules, including CALL value arithmetic | `lake --dir formal build` |
+| Lean | 55 theorems across 2 modules, including the historical lookup window and CALL value arithmetic | `lake --dir formal build` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 27 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
-| Differential tests | Random binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
+| Differential tests | Random historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
 | Benchmarks | Alternating fresh and reused ADD handles, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
 
 The benchmark checks success, output bytes and logs against REVM before timing.

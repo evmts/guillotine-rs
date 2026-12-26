@@ -15,7 +15,7 @@
 |  - SpecId -> Hardfork mapping (20 REVM specs -> 19 native forks)      |
 |  - evm_reset() per-transaction isolation                              |
 |  - EIP-2930 access-list & EIP-4844 blob-hash flat C ABI packing       |
-|  - StorageLoader / AccountLoader scoped C callbacks (database_bridge) |
+|  - Scoped storage, account and block hash callbacks (database_bridge) |
 |  - ExecutionResult + EvmState diff reconstruction                     |
 +-----------------------------------+-----------------------------------+
                                     | C ABI (src/guillotine_mini/ffi.rs)
@@ -62,9 +62,10 @@ The native boundary consists of 28 `extern "C"` functions declared in [`src/guil
 2. **Pre-State & Lazy Database Bridging (`src/guillotine_mini/database_bridge.rs`):**
    - Sets `GASPRICE` from REVM's `Transaction::effective_gas_price` on every call. Legacy and EIP-2930 calls expose the specified price. Dynamic fees use the base fee plus tip, capped at the maximum fee. This supplies opcode context only and does not charge the sender.
    - Eagerly synchronizes `tx.caller` and the target contract account (`balance`, `nonce`, `code` via `basic()` + `code_by_hash()` fallback when `code_hash != KECCAK_EMPTY`).
-   - Registers scoped C ABI callbacks (`StorageLoader::load` and `StorageLoader::load_account`) pointing to a stack-pinned `StorageLoader<'_, DB>` for the duration of `evm_execute`.
+   - Registers scoped C ABI callbacks (`StorageLoader::load`, `StorageLoader::load_account` and `StorageLoader::load_block_hash`) pointing to a stack-pinned `StorageLoader<'_, DB>` for the duration of `evm_execute`.
    - When native execution hits an absent storage slot or an uncached account during a nested call, `BALANCE`, `EXTCODESIZE` or `EXTCODECOPY`, Zig invokes the callback, which queries REVM's `DB`, caches any loaded code buffer inside `loader.code` until Zig copies it, and captures the first `DB::Error` while returning `false` to abort execution cleanly.
-   - Both callbacks are unconditionally cleared (`None, null_mut()`) immediately after `evm_execute` returns, before `loader` drops.
+   - `BLOCKHASH` checks the full 256-bit operand before narrowing a past height to the native 64-bit block number. Only heights one to 256 blocks behind the current block reach the database. The callback copies the 32 stored bytes into a native word in big-endian order. A missing callback yields zero. Database errors follow the same path as failed storage reads.
+   - All three callbacks are cleared before the stack context drops, including after partial registration failure.
 3. **Result & State Diff Mapping:**
    - Error precedence is strictly deterministic: if `loader.into_error()` is `Some(err)`, `Err(EvmAdapterError::Db(err))` is returned first; otherwise `evm_execute(h) || evm_has_result(h)` distinguishes an engine-produced `ExecutionResult::Revert` from a fatal `EvmAdapterError::Ffi`.
    - Logs are extracted with a two-step size query (`evm_get_log` with empty buffer to discover `data_len`, then resize and copy), supporting arbitrary log payload sizes (including `> 4 KiB`) and up to 4 32-byte topics.
