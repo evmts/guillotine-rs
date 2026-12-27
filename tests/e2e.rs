@@ -4442,3 +4442,73 @@ fn independent_handles_reuse_and_release_buffers_across_threads() {
         job.join().unwrap();
     }
 }
+
+#[test]
+fn lazy_storage_error_recovery_matches_fresh_adapter_and_revm() {
+    use revm::{ExecuteEvm, MainBuilder};
+
+    // Read slot 4 before failing on slot 5. Return both words on retry.
+    let code = Bytecode::new_raw(Bytes::from_static(&[
+        0x60, 4, 0x54, 0x5f, 0x52, // MSTORE(0, SLOAD(4))
+        0x60, 5, 0x54, 0x60, 32, 0x52, // MSTORE(32, SLOAD(5))
+        0x60, 64, 0x5f, 0xf3, // RETURN(0, 64)
+    ]));
+    let context = |first: u64, fail| {
+        let mut inner = InMemoryDB::default();
+        inner.insert_account_info(CONTRACT, AccountInfo::default().with_code(code.clone()));
+        for (slot, value) in [(4, first), (5, 0x99)] {
+            inner
+                .insert_account_storage(CONTRACT, U256::from(slot), U256::from(value))
+                .unwrap();
+        }
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|block| block.basefee = 0)
+            .with_db(FaultyDb {
+                inner,
+                fail,
+                reads: Vec::new(),
+            })
+    };
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(CONTRACT))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+    let failure = FailMode::Storage(CONTRACT, U256::from(5));
+    let mut evm = GuillotineMiniEvm::try_new(context(0x11, failure)).unwrap();
+    assert_eq!(
+        evm.transact(tx.clone()).unwrap_err(),
+        EvmAdapterError::Db(TestDbError("storage failed"))
+    );
+
+    // A stale native entry would hide the changed value or reduce cold-read gas.
+    let db = &mut evm.ctx.journaled_state.database;
+    db.fail = FailMode::None;
+    db.inner
+        .insert_account_storage(CONTRACT, U256::from(4), U256::from(0x77))
+        .unwrap();
+    let actual = evm.transact(tx.clone()).unwrap().result;
+    let fresh = GuillotineMiniEvm::try_new(context(0x77, FailMode::None))
+        .unwrap()
+        .transact(tx.clone())
+        .unwrap()
+        .result;
+    let reference = context(0x77, FailMode::None)
+        .build_mainnet()
+        .transact(tx)
+        .unwrap()
+        .result;
+    let mut expected = [0u8; 64];
+    expected[31] = 0x77;
+    expected[63] = 0x99;
+    assert!(actual.is_success(), "{actual:?}");
+    assert_eq!(actual.output().unwrap().as_ref(), expected);
+    assert!(fresh.is_success(), "{fresh:?}");
+    assert!(reference.is_success(), "{reference:?}");
+    assert_eq!(actual.output(), fresh.output());
+    assert_eq!(actual.output(), reference.output());
+    assert_eq!(actual.gas_used(), fresh.gas_used());
+    // REVM includes the intrinsic cost of a call with empty calldata.
+    assert_eq!(actual.gas_used() + 21_000, reference.gas_used());
+}

@@ -674,6 +674,18 @@ theorem blobHashAt_in_bounds (hs : List Nat) (idx : Nat) (h : idx < hs.length) :
     blobHashAt (some hs) idx = hs[idx] := by
   simp [blobHashAt, List.getElem?_eq_getElem h]
 
+/-- A lookup whose complete word fits the packed buffer returns the indexed
+    element. At the first incomplete word and beyond, the opcode returns zero. -/
+theorem blobHashAt_packed_boundary (hs : List Nat) (idx : Nat) :
+    (idx * 32 + 32 ≤ packedBlobHashBytes hs →
+      ∃ h : idx < hs.length, blobHashAt (some hs) idx = hs[idx]) ∧
+    (packedBlobHashBytes hs < idx * 32 + 32 → blobHashAt (some hs) idx = 0) := by
+  have fits : idx * 32 + 32 ≤ packedBlobHashBytes hs ↔ idx < hs.length := by
+    rw [← Nat.succ_mul, word_capacity _ _ _ (by decide), (packedBlobHashBytes_div_exact hs).1]
+    exact Nat.succ_le_iff
+  exact ⟨fun h => ⟨fits.mp h, blobHashAt_in_bounds hs idx (fits.mp h)⟩,
+    fun h => blobHashAt_oob_is_zero hs idx (by omega)⟩
+
 theorem blobHashAt_after_reset_is_zero (s : ExecutionState) (idx : Nat) :
     blobHashAt (evmReset s).blobVersionedHashes idx = 0 := by
   rfl
