@@ -1,6 +1,8 @@
 # VibeLang Zig pilot for guillotine-rs
 
-The [manifest](../vibelang-zig.json) describes 1 regions on [the baseline](https://github.com/evmts/guillotine-rs/tree/7a431c1bdc85ee62a23907c4956ad1c2f34223bd). Each declaration expands into the existing Zig at the specified lines. This is an opt-in experiment. The ordinary build still uses the tracked Zig directly.
+The [manifest](../vibelang-zig.json) describes one region on [the baseline](https://github.com/evmts/guillotine-rs/tree/7a431c1bdc85ee62a23907c4956ad1c2f34223bd). Each declaration expands into the existing Zig at the specified lines. This is an opt-in experiment. The ordinary build still uses the tracked Zig directly.
+
+The first declaration in [dependency.vzig](dependency.vzig) is `dependency primitives`. Its layout and field checks come from the form in the manifest.
 
 ## Reproduce
 
