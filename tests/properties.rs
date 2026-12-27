@@ -268,3 +268,34 @@ proptest! {
         prop_assert_eq!(output.as_slice(), expected.as_slice());
     }
 }
+
+proptest! {
+    #[test]
+    fn create_commits_runtime_and_conserves_endowment(
+        nonce in 0..u64::MAX, value in any::<u64>(), fund in any::<u64>(),
+        byte in 0u8..0xef, revert in any::<bool>()
+    ) {
+        let caller = address!("9811223344556677889900112233445566778899");
+        let target = caller.create(nonce);
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(caller,AccountInfo {nonce,balance: U256::from(u64::MAX),..Default::default()});
+        db.insert_account_info(target,AccountInfo::from_balance(U256::from(fund)));
+        let ctx = Context::mainnet().modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN).with_db(db);
+        let data = vec![0x60,byte,0x5f,0x53,0x60,1,0x5f,if revert {0xfd} else {0xf3}];
+        let tx = TxEnv::builder().caller(caller).kind(TxKind::Create).nonce(nonce).value(U256::from(value)).gas_limit(100_000).gas_price(0).data(data.into()).build().unwrap();
+        let got = GuillotineMiniEvm::try_new(ctx).unwrap().transact(tx).unwrap();
+        prop_assert_eq!(got.result.is_success(),!revert);
+        prop_assert_eq!(got.result.output().unwrap().as_ref(), &[byte]);
+        prop_assert_eq!(got.state[&caller].info.nonce, nonce+1);
+        if revert {
+            prop_assert!(!got.state.contains_key(&target));
+            prop_assert_eq!(got.state[&caller].info.balance, U256::from(u64::MAX));
+        } else {
+            let child = &got.state[&target];
+            prop_assert!(child.is_created());
+            prop_assert_eq!(child.info.code.as_ref().unwrap().original_byte_slice(), &[byte]);
+            prop_assert_eq!(child.info.balance, U256::from(fund)+U256::from(value));
+            prop_assert_eq!(got.state[&caller].info.balance, U256::from(u64::MAX-value));
+        }
+    }
+}

@@ -834,6 +834,32 @@ pub fn Evm(comptime config: EvmConfig) type {
                 result.created_address = address;
             }
 
+            return self.completeCall(result);
+        }
+
+        /// The synchronous adapter supplies the address derived from the
+        /// sender's pre-state. inner_create independently derives it from
+        /// the nonce after charging the sender, and owns the endowment,
+        /// constructor checkpoint, collision checks and code deposit.
+        pub fn createTransaction(self: *Self, caller: primitives.Address, target: primitives.Address, value: u256, gas: u64) !CallResult {
+            try self.initTransactionState(if (self.blob_versioned_hashes.len == 0) null else self.blob_versioned_hashes);
+            try self.prepareTransactionContext(caller, target);
+            if (self.pending_access_list) |list| try self.access_list_manager.preWarmFromAccessList(list);
+            const nonce = self.getNonce(caller);
+            try self.setNonceWithSnapshot(caller, try std.math.add(u64, nonce, 1));
+            const made = try self.inner_create(value, self.pending_bytecode, gas, null);
+            const arena = self.arena.allocator();
+            if (!made.success) return self.completeCall(try CallResult.revert_with_data(arena, made.gas_left, made.output));
+            if (!made.address.equals(target)) return error.InvalidAddress;
+            // Read the exact deposit before finalizing same-frame deletions.
+            const runtime = self.code.get(target) orelse return error.MissingDeposit;
+            var result = try CallResult.success_with_logs(arena, made.gas_left, runtime, self.logs.items);
+            result.created_address = target;
+            result.completion_opcode = 0xf3;
+            return self.completeCall(result);
+        }
+
+        fn completeCall(self: *Self, result: CallResult) CallResult {
             // Reset transaction-scoped caches
             self.access_list_manager.clear();
 
@@ -1307,7 +1333,9 @@ pub fn Evm(comptime config: EvmConfig) type {
             else
                 self.nonces.get(caller) orelse 0;
 
-            if (sender_nonce == std.math.maxInt(u64)) {
+            // A top-level sender has already spent its nonce. The final
+            // legal increment (max - 1 to max) must still run its constructor.
+            if (!is_top_level_create and sender_nonce == std.math.maxInt(u64)) {
                 // Nonce overflow - CREATE fails, return gas
                 return .{
                     .address = primitives.ZERO_ADDRESS,

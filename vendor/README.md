@@ -12,6 +12,8 @@
   execution paths, restore failed transactions and expose final balances
   through `evm_next_balance_change`, return nested deployments and factory
   nonces through `evm_next_contract_change` and `evm_copy_deployed_code`,
+  run top-level creation through `evm_execute_create` and the shared
+  constructor checkpoint with the sender nonce spent before entry,
   load absent storage slots
   through `evm_set_storage_loader`, load missing account data for nested calls,
   `SELFDESTRUCT` beneficiaries,

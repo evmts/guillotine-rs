@@ -3,14 +3,14 @@
 //! Provides a high-level interface to guillotine-mini that integrates with
 //! REVM's Database trait for state management.
 //!
-//! The adapter executes calls and returns native execution gas, output, logs,
+//! The adapter executes calls and deployments and returns native execution gas, output, logs,
 //! changed balances, storage slots and nested deployments. It forwards EIP-2930 access lists and EIP-4844
 //! blob versioned hashes, seeds caller and destination account data, loads each
 //! nested call target's balance, nonce and code from the database when
 //! execution first calls it, and loads each storage slot when execution first
 //! reads it.
 //!
-//! Complete transaction accounting, top-level contract creation, and native configuration
+//! Complete transaction accounting, failure classification, and native configuration
 //! are tracked in [issue #2](https://github.com/evmts/guillotine-rs/issues/2).
 //!
 //! # Examples
@@ -62,7 +62,7 @@ use revm::{
         Cfg, Transaction,
     },
     database_interface::Database,
-    primitives::{hardfork::SpecId, Address, Bytes, Log as RevmLog, LogData, TxKind, B256, U256},
+    primitives::{hardfork::SpecId, Bytes, Log as RevmLog, LogData, TxKind, B256, U256},
     state::{Account, Bytecode, EvmState, EvmStorageSlot},
 };
 
@@ -132,7 +132,12 @@ where
         Ok(Self { ctx, handle })
     }
 
-    /// Execute a call using the current database and block context.
+    /// Execute a call or deploy a contract using the current database and block context.
+    ///
+    /// For creation the sender nonce comes from the database. A successful
+    /// constructor returns the runtime and address in [Output::Create].
+    /// The sender spends a nonce even on constructor revert. The supplied
+    /// gas limit is an execution budget, excluding transaction intrinsic gas.
     ///
     /// The result includes changed balances, storage, nested deployments
     /// and the nonces spent by contract factories. The caller chooses whether
@@ -144,12 +149,13 @@ where
     /// Returns a database or FFI error if pre-state, execution, or result
     /// extraction fails.
     pub fn transact(&mut self, tx: TxEnv) -> Result<ResultAndState, EvmAdapterError<DB::Error>> {
-        let gas_limit = i64::try_from(tx.gas_limit)
-            .map_err(|_| EvmAdapterError::Ffi("gas limit exceeds the native range"))?;
-
         // SAFETY: this adapter owns the live handle and transact takes an exclusive borrow.
         unsafe { ffi::evm_reset(self.handle) };
 
+        let gas_limit = i64::try_from(tx.gas_limit)
+            .map_err(|_| EvmAdapterError::Ffi("gas limit exceeds the native range"))?;
+
+        let mut creator = None;
         // Extract contract address and bytecode
         let (contract_addr, bytecode) = match tx.kind {
             TxKind::Call(addr) => {
@@ -180,8 +186,29 @@ where
                 (addr, code)
             }
             TxKind::Create => {
-                // For CREATE, use provided data as bytecode
-                (Address::ZERO, tx.data.to_vec())
+                let mut sender = self
+                    .ctx
+                    .journaled_state
+                    .db_mut()
+                    .basic(tx.caller)
+                    .map_err(EvmAdapterError::Db)?
+                    .unwrap_or_default();
+                if !self.ctx.cfg.is_nonce_check_disabled() && sender.nonce != tx.nonce {
+                    return Err(EvmAdapterError::Ffi("creation nonce mismatch"));
+                }
+                if sender.balance < tx.value {
+                    return Err(EvmAdapterError::Ffi("insufficient creation balance"));
+                }
+                if self.ctx.cfg.spec() >= SpecId::SHANGHAI && tx.data.len() > 49_152 {
+                    return Err(EvmAdapterError::Ffi("init code too large"));
+                }
+                let target = tx.caller.create(sender.nonce);
+                sender.nonce = sender
+                    .nonce
+                    .checked_add(1)
+                    .ok_or(EvmAdapterError::Ffi("creation nonce overflow"))?;
+                creator = Some(sender);
+                (target, tx.data.to_vec())
             }
         };
 
@@ -190,7 +217,10 @@ where
         unsafe {
             let db = self.ctx.journaled_state.db_mut();
             database_bridge::sync_account_to_ffi(self.handle, db, tx.caller)?;
-            database_bridge::sync_account_to_ffi(self.handle, db, contract_addr)?;
+            // The creation path loads its target on demand for collision checks.
+            if creator.is_none() {
+                database_bridge::sync_account_to_ffi(self.handle, db, contract_addr)?;
+            }
         }
 
         // Set bytecode
@@ -204,7 +234,11 @@ where
         let caller_bytes = types::address_to_bytes(&tx.caller);
         let address_bytes = types::address_to_bytes(&contract_addr);
         let value_bytes = types::u256_to_be_bytes(&tx.value);
-        let calldata = types::bytes_to_slice(&tx.data);
+        let calldata = if creator.is_some() {
+            &[][..]
+        } else {
+            types::bytes_to_slice(&tx.data)
+        };
 
         // Set execution context
         let ctx_set = unsafe {
@@ -337,7 +371,12 @@ where
             ) {
                 Err(EvmAdapterError::Ffi("evm_set_block_hash_loader"))
             } else {
-                Ok(ffi::evm_execute(self.handle) || ffi::evm_has_result(self.handle))
+                let success = if creator.is_some() {
+                    ffi::evm_execute_create(self.handle)
+                } else {
+                    ffi::evm_execute(self.handle)
+                };
+                Ok(success || ffi::evm_has_result(self.handle))
             };
             // Also covers a failure partway through registration.
             ffi::evm_set_block_hash_loader(self.handle, None, std::ptr::null_mut());
@@ -429,7 +468,11 @@ where
 
         let gas_used_u = types::i64_to_u64_gas(gas_used);
         let result = if is_success {
-            let output = Output::Call(Bytes::from(output_buf));
+            let output = if creator.is_some() {
+                Output::Create(Bytes::from(output_buf), Some(contract_addr))
+            } else {
+                Output::Call(Bytes::from(output_buf))
+            };
             // SAFETY: the completed synchronous call still owns the live handle.
             // Empty output can come from any of the three successful exits.
             let reason = match unsafe { ffi::evm_completion_opcode(self.handle) } {
@@ -456,9 +499,7 @@ where
         if is_success {
             let change_count = unsafe { ffi::evm_get_storage_change_count(self.handle) };
             let db = self.ctx.journaled_state.db_mut();
-            // CREATE still runs initcode at a placeholder address. Never
-            // attribute its endowment to that address in the returned state.
-            if matches!(tx.kind, TxKind::Call(_)) {
+            {
                 let mut seen = std::collections::HashSet::new();
                 let mut cursor = 0;
                 let mut address = [0; 20];
@@ -508,9 +549,7 @@ where
                     }
                 }
             }
-            if matches!(tx.kind, TxKind::Call(_)) {
-                Self::merge_contract_changes(self.handle, db, &mut state)?;
-            }
+            Self::merge_contract_changes(self.handle, db, &mut state)?;
             for index in 0..change_count {
                 let mut addr_bytes = [0; 20];
                 let mut slot_bytes = [0; 32];
@@ -554,6 +593,17 @@ where
                     .storage
                     .insert(slot, EvmStorageSlot::new_changed(original, value, 0));
             }
+        }
+
+        // A failed constructor rolls back the transfer and child writes.
+        // The sender nonce is spent outside that checkpoint, even on failure.
+        if let Some(sender) = creator {
+            let nonce = sender.nonce;
+            let account = state
+                .entry(tx.caller)
+                .or_insert_with(|| Account::from(sender));
+            account.info.nonce = nonce;
+            account.mark_touch();
         }
 
         Ok(ResultAndState { result, state })

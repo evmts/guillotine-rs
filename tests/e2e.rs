@@ -2032,3 +2032,375 @@ mod padded_reads {
         check(CODE, U256::ZERO, U256::from(96), 0);
     }
 }
+
+mod creation_transaction {
+    use super::*;
+    use revm::{
+        context::result::{ExecutionResult, Output, ResultAndState},
+        database_interface::DatabaseCommit,
+        primitives::U256,
+        ExecuteEvm, MainBuilder,
+    };
+
+    const OWNER: Address = address!("9811223344556677889900112233445566778899");
+    // Deploy a contract that returns the word 42.
+    const INIT: &[u8] = &[
+        0x67, 0x60, 42, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3, 0x5f, 0x52, 0x60, 8, 0x60, 24, 0xf3,
+    ];
+
+    fn database(nonce: u64) -> InMemoryDB {
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(
+            OWNER,
+            AccountInfo {
+                nonce,
+                balance: U256::from(100),
+                ..Default::default()
+            },
+        );
+        db
+    }
+
+    fn transaction(init: &[u8], nonce: u64) -> TxEnv {
+        TxEnv::builder()
+            .caller(OWNER)
+            .kind(TxKind::Create)
+            .nonce(nonce)
+            .gas_limit(1_000_000)
+            .gas_price(0)
+            .value(U256::from(7))
+            .data(Bytes::copy_from_slice(init))
+            .build()
+            .unwrap()
+    }
+
+    fn compare(db: InMemoryDB, tx: TxEnv) -> ResultAndState {
+        let make = || {
+            Context::mainnet()
+                .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+                .modify_block_chained(|block| block.basefee = 0)
+                .with_db(db.clone())
+        };
+        let reference = make().build_mainnet().transact(tx.clone()).unwrap();
+        let got = GuillotineMiniEvm::try_new(make())
+            .unwrap()
+            .transact(tx.clone())
+            .unwrap();
+        assert_eq!(got.result.is_success(), reference.result.is_success());
+        assert_eq!(got.result.output(), reference.result.output());
+        assert_eq!(got.result.logs(), reference.result.logs());
+        if let ExecutionResult::Success { output, reason, .. } = &reference.result {
+            let ExecutionResult::Success {
+                output: actual,
+                reason: why,
+                ..
+            } = &got.result
+            else {
+                unreachable!()
+            };
+            assert_eq!((actual, why), (output, reason));
+            let intrinsic = 53_000
+                + tx.data
+                    .iter()
+                    .map(|b| if *b == 0 { 4 } else { 16 })
+                    .sum::<u64>()
+                + 2 * (tx.data.len() as u64).div_ceil(32);
+            assert_eq!(
+                got.result.gas_used(),
+                reference.result.gas_used() - intrinsic
+            );
+        }
+        for address in [OWNER, OWNER.create(tx.nonce)] {
+            let metadata = |out: &ResultAndState| {
+                // REVM also returns read-only cache entries on revert.
+                // Compare only writes a database commit will apply.
+                out.state.get(&address).filter(|a| a.is_touched()).map(|a| {
+                    (
+                        a.info.nonce,
+                        a.info.balance,
+                        a.info.code_hash,
+                        a.is_created(),
+                        a.is_selfdestructed(),
+                    )
+                })
+            };
+            assert_eq!(metadata(&got), metadata(&reference), "{address}");
+        }
+        assert!(!got.state.contains_key(&Address::ZERO));
+        got
+    }
+
+    #[test]
+    fn commits_runtime_and_calls_it_on_the_same_handle() {
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .with_db(database(0));
+        let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+        let deployment = evm.transact(transaction(INIT, 0)).unwrap();
+        let address = OWNER.create(0);
+        let ExecutionResult::Success {
+            output: Output::Create(runtime, Some(created)),
+            ..
+        } = &deployment.result
+        else {
+            panic!("missing deployment: {:?}", deployment.result)
+        };
+        assert_eq!(*created, address);
+        assert_eq!(runtime.as_ref(), &INIT[1..9]);
+        evm.ctx.journaled_state.database.commit(deployment.state);
+        let call = TxEnv::builder()
+            .caller(OWNER)
+            .kind(TxKind::Call(address))
+            .gas_limit(100_000)
+            .gas_price(0)
+            .nonce(1)
+            .build()
+            .unwrap();
+        let result = evm.transact(call).unwrap().result;
+        assert_eq!(
+            U256::from_be_slice(result.output().unwrap()),
+            U256::from(42)
+        );
+    }
+
+    #[test]
+    fn nonce_boundaries_derive_the_same_address_and_charge_code_deposit() {
+        for nonce in [0, 1, 127, 128, 255, 256, 65535, 65536, u64::MAX - 1] {
+            compare(database(nonce), transaction(INIT, nonce));
+        }
+    }
+
+    #[test]
+    fn empty_init_still_creates_an_account() {
+        compare(database(0), transaction(&[], 0));
+    }
+
+    #[test]
+    fn constructor_sees_no_calldata_and_logs_from_the_new_address() {
+        // Log the size of the constructor's calldata, then return the current address.
+        compare(
+            database(0),
+            transaction(
+                &[
+                    0x36, 0x5f, 0x52, 0x60, 32, 0x5f, 0xa0, 0x30, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3,
+                ],
+                0,
+            ),
+        );
+    }
+
+    #[test]
+    fn constructor_storage_belongs_to_the_new_address() {
+        let got = compare(database(1), transaction(&[0x60, 42, 0x5f, 0x55, 0], 1));
+        let slot = &got.state[&OWNER.create(1)].storage[&U256::ZERO];
+        assert_eq!(slot.present_value, U256::from(42));
+        assert!(slot.original_value.is_zero());
+    }
+
+    #[test]
+    fn deployment_preserves_prefunding_and_adds_the_endowment_once() {
+        let mut db = database(1);
+        db.insert_account_info(OWNER.create(1), AccountInfo::from_balance(U256::from(12)));
+        let got = compare(db, transaction(INIT, 1));
+        assert_eq!(got.state[&OWNER.create(1)].info.balance, U256::from(19));
+    }
+
+    #[test]
+    fn reverted_constructor_keeps_only_the_sender_nonce_and_revert_data() {
+        let got = compare(
+            database(0),
+            transaction(
+                &[
+                    0x60, 42, 0x5f, 0x55, 0x5f, 0x5f, 0xa0, 0x60, 7, 0x5f, 0x53, 0x60, 1, 0x5f,
+                    0xfd,
+                ],
+                0,
+            ),
+        );
+        assert_eq!(got.result.output().unwrap().as_ref(), &[7]);
+        assert!(got.result.logs().is_empty());
+        assert_eq!(got.state.len(), 1);
+    }
+
+    #[test]
+    fn collision_does_not_replace_an_existing_account() {
+        let mut db = database(0);
+        db.insert_account_info(
+            OWNER.create(0),
+            AccountInfo {
+                nonce: 1,
+                ..Default::default()
+            },
+        );
+        let got = GuillotineMiniEvm::try_new(Context::mainnet().with_db(db))
+            .unwrap()
+            .transact(transaction(INIT, 0))
+            .unwrap();
+        assert!(!got.result.is_success());
+        assert_eq!(got.state.len(), 1);
+        assert_eq!(got.state[&OWNER].info.nonce, 1);
+        assert_eq!(got.state[&OWNER].info.balance, U256::from(100));
+    }
+
+    #[test]
+    fn rejects_reserved_runtime_and_keeps_the_sender_nonce() {
+        let got = GuillotineMiniEvm::try_new(Context::mainnet().with_db(database(0)))
+            .unwrap()
+            .transact(transaction(
+                &[0x60, 0xef, 0x5f, 0x53, 0x60, 1, 0x5f, 0xf3],
+                0,
+            ))
+            .unwrap();
+        assert!(!got.result.is_success());
+        assert_eq!(got.state.len(), 1);
+        assert_eq!(got.state[&OWNER].info.nonce, 1);
+    }
+
+    #[test]
+    fn invalid_prestate_never_deploys_and_does_not_poison_a_retry() {
+        let mut evm = GuillotineMiniEvm::try_new(Context::mainnet().with_db(database(0))).unwrap();
+        let mut unfunded = transaction(INIT, 0);
+        unfunded.value = U256::from(101);
+        assert!(evm.transact(unfunded).is_err());
+        assert!(evm.transact(transaction(INIT, 1)).is_err());
+        assert!(evm
+            .transact(transaction(INIT, 0))
+            .unwrap()
+            .result
+            .is_success());
+    }
+
+    fn execute(spec: SpecId, nonce: u64, init: &[u8]) -> ResultAndState {
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = spec)
+            .with_db(database(nonce));
+        GuillotineMiniEvm::try_new(ctx)
+            .unwrap()
+            .transact(transaction(init, nonce))
+            .unwrap()
+    }
+
+    #[test]
+    fn sender_nonce_overflow_is_rejected() {
+        let ctx = Context::mainnet().with_db(database(u64::MAX));
+        let mut tx = transaction(INIT, 0);
+        tx.nonce = u64::MAX;
+        assert!(GuillotineMiniEvm::try_new(ctx)
+            .unwrap()
+            .transact(tx)
+            .is_err());
+    }
+
+    #[test]
+    fn disabled_nonce_check_still_derives_from_database() {
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.disable_nonce_check = true)
+            .with_db(database(7));
+        let got = GuillotineMiniEvm::try_new(ctx)
+            .unwrap()
+            .transact(transaction(INIT, 0))
+            .unwrap();
+        assert!(got.state[&OWNER.create(7)].is_created());
+        assert_eq!(got.state[&OWNER].info.nonce, 8);
+    }
+
+    #[test]
+    fn repeated_deployments_spend_a_nonce_per_commit() {
+        let ctx = Context::mainnet().with_db(database(0));
+        let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+        for n in 0..3 {
+            let got = evm.transact(transaction(INIT, n)).unwrap();
+            assert_eq!(got.state[&OWNER].info.nonce, n + 1);
+            assert_eq!(
+                got.state[&OWNER].info.balance,
+                U256::from(100 - 7 * (n + 1))
+            );
+            assert!(got.state[&OWNER.create(n)].is_created());
+            evm.ctx.journaled_state.database.commit(got.state);
+        }
+    }
+
+    #[test]
+    fn created_contract_nonce_tracks_spurious_dragon() {
+        for (spec, nonce) in [(SpecId::TANGERINE, 0), (SpecId::SPURIOUS_DRAGON, 1)] {
+            let got = execute(spec, 0, &[0]);
+            assert!(got.state[&OWNER.create(0)].is_created());
+            assert_eq!(got.state[&OWNER.create(0)].info.nonce, nonce);
+        }
+    }
+
+    #[test]
+    fn pre_london_deposit_accepts_legacy_prefix() {
+        let got = execute(
+            SpecId::BERLIN,
+            0,
+            &[0x60, 0xef, 0x60, 0, 0x53, 0x60, 1, 0x60, 0, 0xf3],
+        );
+        assert_eq!(got.result.output().unwrap().as_ref(), &[0xef]);
+        assert!(got.state[&OWNER.create(0)].is_created());
+    }
+
+    #[test]
+    fn insufficient_code_deposit_discards_the_transfer() {
+        let mut tx = transaction(INIT, 0);
+        tx.gas_limit = 100;
+        let got = GuillotineMiniEvm::try_new(Context::mainnet().with_db(database(0)))
+            .unwrap()
+            .transact(tx)
+            .unwrap();
+        assert!(!got.result.is_success());
+        assert_eq!(got.result.gas_used(), 100);
+        assert_eq!(got.state.len(), 1);
+        assert_eq!(got.state[&OWNER].info.balance, U256::from(100));
+    }
+
+    #[test]
+    fn shanghai_checks_exact_init_size_before_execution() {
+        let mut evm = GuillotineMiniEvm::try_new(
+            Context::mainnet()
+                .modify_cfg_chained(|cfg| cfg.spec = SpecId::SHANGHAI)
+                .with_db(database(0)),
+        )
+        .unwrap();
+        assert!(evm.transact(transaction(&vec![0; 49153], 0)).is_err());
+        assert!(evm
+            .transact(transaction(&vec![0; 49152], 0))
+            .unwrap()
+            .result
+            .is_success());
+        assert!(execute(SpecId::MERGE, 0, &vec![0; 49153])
+            .result
+            .is_success());
+    }
+
+    #[test]
+    fn constructor_can_create_a_child() {
+        let got = execute(SpecId::CANCUN, 3, &[0x5f, 0x5f, 0x5f, 0xf0, 0x50, 0]);
+        let parent = OWNER.create(3);
+        assert_eq!(got.state[&parent].info.nonce, 2);
+        assert!(got.state[&parent.create(1)].is_created());
+    }
+
+    #[test]
+    fn constructor_selfdestruct_pays_back_the_sender_without_a_deposit() {
+        let got = execute(SpecId::CANCUN, 0, &[0x33, 0xff]);
+        assert!(got.result.is_success());
+        assert_eq!(got.state[&OWNER].info.balance, U256::from(100));
+        assert_eq!(got.state[&OWNER].info.nonce, 1);
+        assert!(!got.state.contains_key(&OWNER.create(0)));
+    }
+
+    #[test]
+    fn reset_after_revert_clears_output_and_only_retains_committed_nonce() {
+        let ctx = Context::mainnet().with_db(database(0));
+        let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+        let failed = evm
+            .transact(transaction(&[0x60, 1, 0x5f, 0xfd], 0))
+            .unwrap();
+        assert!(!failed.result.is_success());
+        evm.ctx.journaled_state.database.commit(failed.state);
+        let retry = evm.transact(transaction(INIT, 1)).unwrap();
+        assert_eq!(retry.result.output().unwrap().as_ref(), &INIT[1..9]);
+        assert!(retry.state[&OWNER.create(1)].is_created());
+    }
+}

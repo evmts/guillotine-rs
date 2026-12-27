@@ -410,6 +410,16 @@ export fn evm_set_blob_hashes(
 
 /// Execute the EVM with current context
 export fn evm_execute(handle: ?*EvmHandle) bool {
+    return executeSync(handle, false);
+}
+
+/// The bytecode is init code. The context address is the expected new
+/// contract. As for evm_execute, inspect evm_has_result after a false return.
+export fn evm_execute_create(handle: ?*EvmHandle) bool {
+    return executeSync(handle, true);
+}
+
+fn executeSync(handle: ?*EvmHandle, create: bool) bool {
     if (handle) |h| {
         const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
 
@@ -468,7 +478,10 @@ export fn evm_execute(handle: ?*EvmHandle) bool {
         ctx.evm.setAccessList(access_list);
         ctx.evm.setBlobVersionedHashes(ctx.blob_versioned_hashes orelse &[_][32]u8{});
 
-        const result = ctx.evm.call(call_params);
+        const result = if (create)
+            ctx.evm.createTransaction(ctx.caller, ctx.address, ctx.value, @intCast(ctx.gas)) catch return false
+        else
+            ctx.evm.call(call_params);
 
         ctx.result = result;
         return result.success;

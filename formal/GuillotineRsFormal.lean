@@ -1000,4 +1000,27 @@ theorem padded_index_in_bounds (size offset i index : Nat)
   rw [padded_index_matches_absolute] at h
   split at h <;> simp_all
 
+/-- A top-level constructor starts after spending the sender nonce. The
+    native address derivation subtracts one again, even at the last legal nonce. -/
+theorem create_nonce_round_trip (n : Nat) (h : n < 18446744073709551615) :
+    n + 1 ≤ 18446744073709551615 ∧ n + 1 - 1 = n := by omega
+
+/-- Model the sender and prefunded target during deployment. This covers
+    only the initial endowment, with no fees or other transfers. -/
+def createBalances (sender target value : Nat) (committed : Bool) : Nat × Nat :=
+  if committed then (sender - value, target + value) else (sender, target)
+
+theorem create_conserves_endowment (sender target value : Nat)
+    (funded : value ≤ sender) (ok : Bool) :
+    let balances := createBalances sender target value ok
+    balances.1 + balances.2 = sender + target := by
+  cases ok <;> simp [createBalances] <;> omega
+
+/-- A failed constructor rolls back value while retaining the nonce spent
+    before the constructor checkpoint. -/
+theorem create_revert_keeps_nonce (sender target value nonce : Nat) :
+    (nonce + 1, createBalances sender target value false) =
+      (nonce + 1, (sender, target)) ∧ nonce < nonce + 1 := by
+  exact ⟨rfl, Nat.lt_succ_self _⟩
+
 end GuillotineRsFormal

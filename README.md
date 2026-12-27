@@ -102,11 +102,20 @@ outside the history window return zero without touching the database.
 The mini adapter zero-pads `CALLDATALOAD`, `CALLDATACOPY` and `CODECOPY` past
 the source, including full-width offsets. Empty copies consume only base
 gas and leave memory unchanged. `RETURNDATACOPY` retains its own bounds checks.
-Use REVM itself for full transaction
-validation, sender fee and nonce accounting, top-level creation, and complete state
-access. Remaining parity items (top-level contract creation, full transaction
-accounting, and custom native configuration) are tracked in
-[#2](https://github.com/evmts/guillotine-rs/issues/2).
+
+For `TxKind::Create`, pass init code as the transaction data and an execution
+gas budget. The adapter derives the contract address from the database sender
+nonce. It checks the nonce unless disabled, the endowment, the sender nonce
+limit and the Shanghai init code limit. Successful deployments return
+`Output::Create` with the runtime and address. Commit the returned state
+to retain constructor storage, balances, code and the spent sender nonce.
+A constructor revert keeps the nonce and discards the transfer and child
+writes. Native execution failures, including collisions and failed deposits,
+currently use the same revert variant. See the [deployment tests](tests/e2e.rs).
+
+Use REVM itself for full transaction validation, intrinsic gas, fee settlement,
+ordinary call sender nonce accounting and precise exceptional halt reasons.
+These and native configuration remain in [#2](https://github.com/evmts/guillotine-rs/issues/2).
 
 See [docs/architecture.md](docs/architecture.md) for the full FFI/C ABI boundary,
 REVM compatibility layer, `evm_reset` state isolation model, and EIP-2930/EIP-4844
@@ -178,7 +187,7 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 85 theorems across 2 modules, including padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 88 theorems across 2 modules, including creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 28 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |

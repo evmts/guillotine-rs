@@ -142,6 +142,10 @@ extern "C" {
     /// true on EVM success. Use `evm_has_result` to distinguish a revert from an FFI failure.
     pub fn evm_execute(handle: *mut EvmHandle) -> bool;
 
+    /// Execute the supplied init code at the expected deployment address.
+    /// Uses the same exclusive handle and synchronous loader lifetime as evm_execute.
+    pub fn evm_execute_create(handle: *mut EvmHandle) -> bool;
+
     /// Returns whether the last call reached the engine and produced a result.
     pub fn evm_has_result(handle: *mut EvmHandle) -> bool;
 
