@@ -1,4 +1,5 @@
 import GuillotineRsFormal.Bounds
+import GuillotineRsFormal.Stack
 /-
   GuillotineRsFormal — Lean 4 Formal Specification for `evmts/guillotine-rs`
 

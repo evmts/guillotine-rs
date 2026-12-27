@@ -217,6 +217,7 @@ records the upstream revisions and local changes.
 
 - C ABI error-code, log-level, async-tag, execution-outcome, gas-range, and REVM `SpecId` <-> native hardfork bijections.
 - `evm_reset` state-isolation, idempotence, loader-clearance, and cross-transaction non-interference for any finite sequence of hardfork-preserving steps in the model.
+- The [stack model](formal/GuillotineRsFormal/Stack.lean) proves exactly when DUP and SWAP reject a depth, which slots they change, and why DUP followed by POP or the same SWAP twice restores the input.
 - The padded read model proves when a suffix index corresponds to an absolute source byte and when it must read zero.
 - The CALL value model checks insufficient funds, self-transfers, recipient overflow, conservation and word bounds before bytecode runs. The legacy CALL model proves that failed attempts preserve the surcharge and a successful touch prevents repeat charges. Differential tests check the Zig implementation separately.
 - EIP-2930 access-list flat buffer packing bounds (`count * 20`, `key_count * 32`) and EIP-4844 blob-hash lookup & post-reset zeroing invariants.
@@ -231,7 +232,7 @@ the pinned compiler before processing any Lake arguments.
 ### Adversarial Fuzzing & Property Testing
 
 - **Deterministic FFI Fuzzer ([`tests/fuzz_ffi.rs`](tests/fuzz_ffi.rs)):** Exercises 2,048+ randomized bytecodes, calldata buffers, EIP-2930 access lists, EIP-4844 blob hashes, gas boundaries, and raw C ABI null/OOB/invalid-input edge cases across 8 hardforks with `evm_reset` isolation canaries.
-- **Property Tests ([`tests/properties.rs`](tests/properties.rs)):** `proptest` invariants for FFI primitive round-trips, 256-bit EVM arithmetic, and repeated sender changes on one handle.
+- **Property Tests ([`tests/properties.rs`](tests/properties.rs)):** `proptest` invariants for FFI primitive round-trips, 256-bit EVM arithmetic, and repeated sender changes on one handle. Generated DUP and SWAP programs run on both the Zig adapter and REVM. Each returns every live word to compare with a Rust vector, including gas for memory expansion. Boundary cases check all 32 opcodes at insufficient depth and heights 1,023 and 1,024.
 
 ```sh
 cargo test --locked --test fuzz_ffi
@@ -257,7 +258,7 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 131 theorems across 2 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 137 theorems across 3 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |

@@ -5,7 +5,10 @@ use guillotine_rs::guillotine_mini::types::{
 use guillotine_rs::GuillotineMiniEvm;
 use proptest::prelude::*;
 use revm::{
-    context::TxEnv,
+    context::{
+        result::{ExecutionResult, HaltReason},
+        TxEnv,
+    },
     database::InMemoryDB,
     primitives::{address, hardfork::SpecId, Bytes, TxKind, U256},
     state::{AccountInfo, Bytecode},
@@ -57,6 +60,127 @@ fn run_word_program(spec: SpecId, code: Vec<u8>) -> Vec<u8> {
     assert!(reference.is_success());
     assert_eq!(result.output(), reference.output());
     result.output().unwrap().to_vec()
+}
+
+// The accounting API includes the 21,000-gas transaction charge on both sides.
+fn stack_result(code: Vec<u8>) -> ExecutionResult {
+    let contract = address!("1000000000000000000000000000000000000000");
+    let mut db = InMemoryDB::default();
+    db.insert_account_info(
+        contract,
+        AccountInfo::default().with_code(Bytecode::new_legacy(code.into())),
+    );
+    let context = || {
+        Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .modify_block_chained(|block| block.basefee = 0)
+            .with_db(db.clone())
+    };
+    let tx = TxEnv::builder()
+        .kind(TxKind::Call(contract))
+        .gas_limit(100_000)
+        .build()
+        .unwrap();
+    let reference = context()
+        .build_mainnet()
+        .transact(tx.clone())
+        .unwrap()
+        .result;
+    let actual = GuillotineMiniEvm::try_new(context())
+        .unwrap()
+        .transact_with_accounting(tx)
+        .unwrap()
+        .result;
+    assert_eq!(actual, reference);
+    actual
+}
+
+// A reversed sequence of MSTOREs drains the stack to memory bottom first.
+// Check the full returned byte string independently of REVM and both engines' gas.
+fn check_stack_trace(mut words: Vec<[u8; 32]>, actions: &[(u8, bool)]) {
+    let mut code = Vec::new();
+    let mut gas = 21_000;
+    for word in &words {
+        code.push(0x7f);
+        code.extend(word);
+        gas += 3;
+    }
+    for &(op, undo) in actions {
+        code.push(op);
+        gas += 3;
+        let top = words.len() - 1;
+        let depth = usize::from(op & 15) + 1;
+        if op < 0x90 {
+            if undo {
+                code.push(0x50); // POP the duplicate
+                gas += 2;
+            } else {
+                words.push(words[words.len() - depth]);
+            }
+        } else if undo {
+            code.push(op); // SWAP is its own inverse
+            gas += 3;
+        } else {
+            words.swap(top, top - depth);
+        }
+    }
+    let size = u16::try_from(words.len() * 32).unwrap();
+    for i in (0..words.len()).rev() {
+        code.push(0x61);
+        code.extend(u16::try_from(32 * i).unwrap().to_be_bytes());
+        code.push(0x52);
+    }
+    code.push(0x61);
+    code.extend(size.to_be_bytes());
+    code.extend([0x5f, 0xf3]);
+    let count = u64::from(size) / 32;
+    // PUSH2 + MSTORE per word, linear and quadratic expansion, PUSH2 + PUSH0.
+    gas += 9 * count + count * count / 512 + 5;
+    let result = stack_result(code);
+    assert!(result.is_success());
+    assert_eq!(result.gas_used(), gas);
+    assert_eq!(result.output().unwrap().as_ref(), words.as_flattened());
+}
+
+#[test]
+fn stack_depth_and_capacity_boundaries() {
+    for op in 0x80u8..=0x9f {
+        let dup = op < 0x90;
+        let required = (op & 15) + if dup { 1 } else { 2 };
+        for undo in [false, true] {
+            check_stack_trace((1..=required).map(|n| [n; 32]).collect(), &[(op, undo)]);
+        }
+        for height in [usize::from(required) - 1, 1023, 1024] {
+            let mut code = vec![0x5f; height];
+            code.extend([op, 0x00]);
+            let result = stack_result(code);
+            if height < usize::from(required) || (dup && height == 1024) {
+                // REVM 30 reports both insufficient depth and excess height as StackOverflow.
+                assert_eq!(
+                    result,
+                    ExecutionResult::Halt {
+                        reason: HaltReason::StackOverflow,
+                        gas_used: 100_000,
+                    },
+                    "op={op:#x}, height={height}"
+                );
+            } else {
+                assert!(result.is_success());
+                assert_eq!(result.gas_used(), 21_000 + 2 * height as u64 + 3);
+            }
+        }
+    }
+}
+
+proptest! {
+    #[test]
+    fn stack_program_matches_every_word_and_gas(
+        words in prop::collection::vec(any::<[u8; 32]>(), 17..=32),
+        actions in prop::collection::vec((0x80u8..=0x9f, any::<bool>()), 1..=40),
+    ) {
+        // Even SWAP16 is legal initially, and no action lowers the height.
+        check_stack_trace(words, &actions);
+    }
 }
 
 proptest! {
