@@ -61,6 +61,32 @@ fn run_word_program(spec: SpecId, code: Vec<u8>) -> Vec<u8> {
 
 proptest! {
     #[test]
+    fn code_copy_matches_padded_window(
+        offset in prop_oneof![
+            3 => (0u64..96).prop_map(U256::from),
+            1 => (0u32..32).prop_map(|n| U256::from(u32::MAX - n)),
+            1 => any::<[u8; 32]>().prop_map(U256::from_be_bytes),
+        ],
+        len in 0u8..=32, position in 0u8..=32,
+        initial in any::<[u8;32]>(),
+    ) {
+        let dest = position.min(32 - len);
+        let mut code = vec![0x7f];
+        code.extend_from_slice(&initial);
+        code.extend_from_slice(&[0x5f, 0x52, 0x60, len, 0x7f]);
+        code.extend_from_slice(&offset.to_be_bytes::<32>());
+        code.extend_from_slice(&[0x60, dest, 0x39, 0x60, 32, 0x5f, 0xf3]);
+        let mut expected = initial;
+        for i in 0..len {
+            let value = offset.checked_add(U256::from(i))
+                .and_then(|n| usize::try_from(n).ok())
+                .and_then(|n| code.get(n)).copied().unwrap_or_default();
+            expected[usize::from(dest + i)] = value;
+        }
+        prop_assert_eq!(run_word_program(SpecId::CANCUN, code), expected);
+    }
+
+    #[test]
     fn callcode_checks_the_full_word_without_moving_funds(
         balance in any::<[u8; 32]>(), requested in any::<[u8; 32]>(), exact in any::<bool>(),
     ) {

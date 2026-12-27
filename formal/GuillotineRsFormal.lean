@@ -974,4 +974,27 @@ theorem completion_code_unique (a b : Option Completion) (h : completionCode a =
   have same := congrArg completionFromCode h
   simpa only [completion_round_trip] using same
 
+
+/-- A source offset is clamped before it becomes a native slice index.
+    The inner read uses the index relative to the resulting suffix. -/
+def paddedIndex (size offset i : Nat) : Option Nat :=
+  let start := min size offset
+  if i < size - start then some (start + i) else none
+
+theorem padded_index_matches_absolute (size offset i : Nat) :
+    paddedIndex size offset i = (if offset + i < size then some (offset + i) else none) := by
+  unfold paddedIndex
+  dsimp
+  split <;> split <;> first | rfl | omega | (congr 1; omega)
+
+theorem past_end_always_padded (size offset i : Nat) (h : size ≤ offset) :
+    paddedIndex size offset i = none := by
+  rw [padded_index_matches_absolute, if_neg (by omega)]
+
+theorem padded_index_in_bounds (size offset i index : Nat)
+    (h : paddedIndex size offset i = some index) :
+    index = offset + i ∧ index < size := by
+  rw [padded_index_matches_absolute] at h
+  split at h <;> simp_all
+
 end GuillotineRsFormal

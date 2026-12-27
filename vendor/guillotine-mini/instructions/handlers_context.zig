@@ -1,5 +1,6 @@
 /// Execution context opcode handlers for the EVM
 const std = @import("std");
+const padded = @import("../padded_read.zig");
 const primitives = @import("primitives");
 const GasConstants = primitives.GasConstants;
 const Address = primitives.Address;
@@ -98,20 +99,7 @@ pub fn Handlers(FrameType: type) type {
         pub fn calldataload(frame: *FrameType) FrameType.EvmError!void {
             try frame.consumeGas(GasConstants.GasFastestStep);
             const offset = try frame.popStack();
-            if (offset > std.math.maxInt(u32)) {
-                try frame.pushStack(0);
-            } else {
-                const off = @as(u32, @intCast(offset));
-                var result: u256 = 0;
-                var i: u32 = 0;
-                while (i < 32) : (i += 1) {
-                    const idx_u32 = try add_u32(off, i);
-                    const idx: usize = @intCast(idx_u32);
-                    const byte = if (idx < frame.calldata.len) frame.calldata[idx] else 0;
-                    result = (result << 8) | byte;
-                }
-                try frame.pushStack(result);
-            }
+            try frame.pushStack(padded.word(frame.calldata, offset));
             frame.pc += 1;
         }
 
@@ -124,28 +112,29 @@ pub fn Handlers(FrameType: type) type {
 
         /// CALLDATACOPY opcode (0x37) - Copy input data in current environment to memory
         pub fn calldatacopy(frame: *FrameType) FrameType.EvmError!void {
+            return copyPadded(frame, frame.calldata);
+        }
+
+        fn copyPadded(frame: *FrameType, source: []const u8) FrameType.EvmError!void {
             const dest_offset = try frame.popStack();
             const offset = try frame.popStack();
             const length = try frame.popStack();
 
-            const dest_off = std.math.cast(u32, dest_offset) orelse return error.OutOfBounds;
-            const src_off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
+            // An empty range never expands memory, regardless of either offset.
+            if (length == 0) {
+                try frame.consumeGas(GasConstants.GasFastestStep);
+                frame.pc += 1;
+                return;
+            }
+            const dest = std.math.cast(u32, dest_offset) orelse return error.OutOfBounds;
             const len = std.math.cast(u32, length) orelse return error.OutOfBounds;
+            const expansion = frame.memoryExpansionCost(@as(u64, dest) + len);
+            try frame.consumeGas(GasConstants.GasFastestStep +| expansion +| copyGasCost(len));
 
-            // Charge base + memory expansion + copy per word
-            const end_bytes_copy: u64 = @as(u64, dest_off) + @as(u64, len);
-            const mem_cost4 = frame.memoryExpansionCost(end_bytes_copy);
-            const copy_cost = copyGasCost(len);
-            try frame.consumeGas(GasConstants.GasFastestStep +| mem_cost4 +| copy_cost);
-
-            // Copy calldata to memory
+            const src = padded.suffix(source, offset);
             var i: u32 = 0;
             while (i < len) : (i += 1) {
-                const src_idx_u32 = try add_u32(src_off, i);
-                const src_idx: usize = @intCast(src_idx_u32);
-                const byte = if (src_idx < frame.calldata.len) frame.calldata[src_idx] else 0;
-                const dst_idx = try add_u32(dest_off, i);
-                try frame.writeMemory(dst_idx, byte);
+                try frame.writeMemory(try add_u32(dest, i), padded.byte(src, i));
             }
             frame.pc += 1;
         }
@@ -159,28 +148,7 @@ pub fn Handlers(FrameType: type) type {
 
         /// CODECOPY opcode (0x39) - Copy code running in current environment to memory
         pub fn codecopy(frame: *FrameType) FrameType.EvmError!void {
-            const dest_offset = try frame.popStack();
-            const offset = try frame.popStack();
-            const length = try frame.popStack();
-
-            const dest_off = std.math.cast(u32, dest_offset) orelse return error.OutOfBounds;
-            const src_off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
-            const len = std.math.cast(u32, length) orelse return error.OutOfBounds;
-
-            const end_bytes_code: u64 = @as(u64, dest_off) + @as(u64, len);
-            const mem_cost5 = frame.memoryExpansionCost(end_bytes_code);
-            const copy_cost = copyGasCost(len);
-            try frame.consumeGas(GasConstants.GasFastestStep +| mem_cost5 +| copy_cost);
-
-            // Copy code to memory
-            var i: u32 = 0;
-            while (i < len) : (i += 1) {
-                const src_idx_u32 = try add_u32(src_off, i);
-                const byte = frame.bytecode.getOpcode(src_idx_u32) orelse 0;
-                const dst_idx = try add_u32(dest_off, i);
-                try frame.writeMemory(dst_idx, byte);
-            }
-            frame.pc += 1;
+            return copyPadded(frame, frame.bytecode.code);
         }
 
         /// GASPRICE opcode (0x3a) - Get price of gas in current environment

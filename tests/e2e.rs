@@ -1901,3 +1901,134 @@ mod completion_reason {
         );
     }
 }
+
+mod padded_reads {
+    use super::*;
+    use revm::{primitives::U256, ExecuteEvm, MainBuilder};
+
+    const INPUT: &[u8] = b"xyz";
+    const LOAD: u8 = 0x35;
+    const DATA: u8 = 0x37;
+    const CODE: u8 = 0x39;
+
+    fn check(op: u8, src: U256, dst: U256, len: u8) {
+        let mut code = Vec::new();
+        let mut expected = [0u8; 32];
+        if op == LOAD {
+            code.push(0x7f);
+            code.extend_from_slice(&src.to_be_bytes::<32>());
+            code.extend_from_slice(&[LOAD, 0x5f, 0x52]);
+        } else {
+            // Dirty memory makes zero filling observable even with no source bytes.
+            expected.fill(0xa5);
+            code.push(0x7f);
+            code.extend_from_slice(&expected);
+            code.extend_from_slice(&[0x5f, 0x52, 0x60, len, 0x7f]);
+            code.extend_from_slice(&src.to_be_bytes::<32>());
+            code.push(0x7f);
+            code.extend_from_slice(&dst.to_be_bytes::<32>());
+            code.push(op);
+        }
+        code.extend_from_slice(&[0x60, 32, 0x5f, 0xf3]);
+        let source = if op == CODE { &code[..] } else { INPUT };
+        for i in 0..usize::from(len) {
+            expected[dst.to::<usize>() + i] = usize::try_from(src)
+                .ok()
+                .and_then(|n| n.checked_add(i))
+                .and_then(|n| source.get(n))
+                .copied()
+                .unwrap_or(0);
+        }
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(
+            CONTRACT,
+            AccountInfo::default().with_code(Bytecode::new_raw(code.into())),
+        );
+        let ctx = Context::mainnet()
+            .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+            .with_db(db);
+        let tx = TxEnv::builder()
+            .caller(FIRST_SENDER)
+            .kind(TxKind::Call(CONTRACT))
+            .gas_limit(100_000)
+            .data(Bytes::from_static(INPUT))
+            .build()
+            .unwrap();
+        let reference = ctx
+            .clone()
+            .build_mainnet()
+            .transact(tx.clone())
+            .unwrap()
+            .result;
+        let actual = GuillotineMiniEvm::try_new(ctx)
+            .unwrap()
+            .transact(tx)
+            .unwrap()
+            .result;
+        assert!(reference.is_success(), "{reference:?}");
+        assert_eq!(reference.output().unwrap().as_ref(), expected);
+        assert!(actual.is_success(), "{actual:?}");
+        assert_eq!(actual.output(), reference.output());
+        assert_eq!(
+            actual.gas_used() + 21_000 + 16 * INPUT.len() as u64,
+            reference.gas_used()
+        );
+    }
+
+    #[test]
+    fn load_final_input_byte() {
+        check(LOAD, U256::from(2), U256::ZERO, 32);
+    }
+    #[test]
+    fn load_at_last_u32() {
+        check(LOAD, U256::from(u32::MAX), U256::ZERO, 32);
+    }
+    #[test]
+    fn load_crossing_word_boundary() {
+        check(LOAD, U256::from(u32::MAX - 30), U256::ZERO, 32);
+    }
+    #[test]
+    fn load_maximal_offset() {
+        check(LOAD, U256::MAX, U256::ZERO, 32);
+    }
+    #[test]
+    fn calldata_ends_mid_copy() {
+        check(DATA, U256::from(1), U256::from(5), 7);
+    }
+    #[test]
+    fn code_ends_mid_copy() {
+        check(CODE, U256::from(107), U256::from(5), 7);
+    }
+    #[test]
+    fn calldata_copy_crosses_last_u32() {
+        check(DATA, U256::from(u32::MAX - 1), U256::from(2), 4);
+    }
+    #[test]
+    fn code_copy_crosses_last_u32() {
+        check(CODE, U256::from(u32::MAX), U256::from(1), 4);
+    }
+    #[test]
+    fn calldata_copy_full_word_offset() {
+        check(DATA, U256::MAX, U256::ZERO, 32);
+    }
+    #[test]
+    fn code_copy_full_word_offset() {
+        check(CODE, U256::MAX, U256::ZERO, 32);
+    }
+    #[test]
+    fn empty_calldata_ignores_destination() {
+        check(DATA, U256::ZERO, U256::MAX, 0);
+    }
+    #[test]
+    fn empty_code_ignores_source() {
+        check(CODE, U256::MAX, U256::ZERO, 0);
+    }
+    #[test]
+    fn empty_calldata_no_expansion_cost() {
+        check(DATA, U256::ZERO, U256::from(96), 0);
+    }
+    #[test]
+    fn empty_code_no_expansion_cost() {
+        check(CODE, U256::ZERO, U256::from(96), 0);
+    }
+}

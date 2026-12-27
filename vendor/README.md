@@ -62,3 +62,6 @@ to inject allocation failures and check recovery with the leak detector.
 `full-guillotine/guillotine.h` is the optional external engine's C ABI v4 header
 from Guillotine `53dcb8f5`. It is a layout reference, not bundled full-engine
 source. The default build still uses only the mini/primitives sources above.
+
+Run `zig test vendor/guillotine-mini/padded_read.zig` to check byte order,
+partial words and full-width source offsets independently of the adapter.

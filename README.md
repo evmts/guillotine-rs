@@ -99,6 +99,9 @@ transaction are eligible for deletion. A reverted frame leaves no deletion.
 `BLOCKHASH` requests the previous 256 block hashes from `Database::block_hash`
 on demand. At height 256 the oldest eligible block is genesis. Other heights
 outside the history window return zero without touching the database.
+The mini adapter zero-pads `CALLDATALOAD`, `CALLDATACOPY` and `CODECOPY` past
+the source, including full-width offsets. Empty copies consume only base
+gas and leave memory unchanged. `RETURNDATACOPY` retains its own bounds checks.
 Use REVM itself for full transaction
 validation, sender fee and nonce accounting, top-level creation, and complete state
 access. Remaining parity items (top-level contract creation, full transaction
