@@ -12,6 +12,24 @@ pub fn CallResult(config: anytype) type {
             invalid_jump = 2,
             stack_underflow = 3,
             stack_overflow = 4,
+            opcode_not_found = 5,
+            not_activated = 6,
+            basic_out_of_gas = 7,
+
+            // REVM 30 charges the table cost before testing activation. Only
+            // handlers that rejected this fork reach here. Dynamic charges do
+            // not precede fork checks. The Rust boundary test uses REVM's table.
+            pub fn invalidOpcode(op: u8, remaining: i64) Halt {
+                if (op == 0xfe) return .invalid_fe;
+                const cost: i64 = switch (op) {
+                    0x3d, 0x46, 0x48, 0x4a, 0x5f => 2,
+                    0x1b...0x1d, 0x49 => 3,
+                    0x1e, 0x47 => 5,
+                    0x5c, 0x5d => 100,
+                    else => 0,
+                };
+                return if (remaining < cost) .basic_out_of_gas else .not_activated;
+            }
         };
 
         success: bool,

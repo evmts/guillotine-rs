@@ -250,6 +250,14 @@ fn main() {
             contract_stop,
             AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from_static(&[0xfe]))),
         );
+        let unknown = address!("1000000000000000000000000000000000000004");
+        let inactive = address!("1000000000000000000000000000000000000005");
+        for (address, byte) in [(unknown, 0x0c), (inactive, 0x1e)] {
+            funded.insert_account_info(
+                address,
+                AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from(vec![byte]))),
+            );
+        }
         funded.insert_account_info(
             owner,
             AccountInfo {
@@ -277,21 +285,27 @@ fn main() {
             .unwrap();
         let mut native = GuillotineMiniEvm::try_new(make()).unwrap();
         let mut oracle = make().build_mainnet();
-        let halt = TxEnv {
-            kind: TxKind::Call(contract_stop),
-            ..tx.clone()
-        };
-        let got = native.transact_with_accounting(halt.clone()).unwrap();
-        assert!(got.result.is_halt());
-        assert_eq!(got.result, oracle.transact(halt.clone()).unwrap().result);
-        results.push(run_bench("paid_invalid", iters, || {
-            native
-                .transact_with_accounting(black_box(halt.clone()))
-                .unwrap()
-        }));
-        results.push(run_bench("revm_paid_invalid", iters, || {
-            oracle.transact(black_box(halt.clone())).unwrap()
-        }));
+        for (address, native_label, revm_label) in [
+            (contract_stop, "paid_invalid", "revm_paid_invalid"),
+            (unknown, "paid_unknown", "revm_paid_unknown"),
+            (inactive, "paid_inactive", "revm_paid_inactive"),
+        ] {
+            let halt = TxEnv {
+                kind: TxKind::Call(address),
+                ..tx.clone()
+            };
+            let got = native.transact_with_accounting(halt.clone()).unwrap();
+            assert!(got.result.is_halt());
+            assert_eq!(got.result, oracle.transact(halt.clone()).unwrap().result);
+            results.push(run_bench(native_label, iters, || {
+                native
+                    .transact_with_accounting(black_box(halt.clone()))
+                    .unwrap()
+            }));
+            results.push(run_bench(revm_label, iters, || {
+                oracle.transact(black_box(halt.clone())).unwrap()
+            }));
+        }
         let blob = TxEnv {
             tx_type: 3,
             max_fee_per_blob_gas: 1,

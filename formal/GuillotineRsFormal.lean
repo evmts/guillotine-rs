@@ -1091,4 +1091,22 @@ theorem halt_partial_budget (limit intrinsic spent : Nat)
     0 < limit - (intrinsic + spent) := by
   omega
 
+/-- For an instruction rejected by its fork guard, the interpreter tests
+    the table cost before entering the handler. The native failure reports
+    tag 7 for a shortfall and tag 6 for a disabled instruction. -/
+def inactiveTag (remaining cost : Nat) : Nat :=
+  if remaining < cost then 7 else 6
+
+theorem inactive_after_prefix (budget spent cost : Nat) (h : spent ≤ budget) :
+    (inactiveTag (budget - spent) cost = 7 ↔ budget < spent + cost) ∧
+    (inactiveTag (budget - spent) cost = 6 ↔ spent + cost ≤ budget) := by
+  unfold inactiveTag
+  split <;> omega
+
+theorem inactive_no_refund (budget spent cost : Nat) (h : spent ≤ budget) :
+    (inactiveTag (budget - spent) cost = 6 ∨ inactiveTag (budget - spent) cost = 7) ∧
+    spent + (budget - spent) = budget := by
+  unfold inactiveTag
+  split <;> omega
+
 end GuillotineRsFormal

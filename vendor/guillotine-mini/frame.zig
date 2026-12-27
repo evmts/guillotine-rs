@@ -435,7 +435,10 @@ pub fn Frame(comptime config: EvmConfig) type {
                 0xfa => try SystemHandlers.staticcall(self),
                 0xfd => try ControlFlowHandlers.revert(self),
                 0xff => try SystemHandlers.selfdestruct(self),
-                else => return error.InvalidOpcode,
+                // Keep the dedicated INVALID byte separate from holes in the
+                // table. Known instructions enforce activation in their handlers.
+                0xfe => return error.InvalidOpcode,
+                else => return error.OpcodeNotFound,
             }
         }
 

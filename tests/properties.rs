@@ -387,7 +387,7 @@ proptest! {
     #[test]
     fn classified_halts_burn_full_limit_and_revert_value(
         limit in 30_000u64..1_000_000, price in 1u64..1_000,
-        value in any::<u32>(), depth in 0usize..16, k in 0u8..6,
+        value in any::<u32>(), depth in 0usize..16, k in 0u8..8,
         data in proptest::collection::vec(any::<u8>(),0..65)
     ) {
         let sender = address!("2000000000000000000000000000000000000000");
@@ -400,6 +400,8 @@ proptest! {
             1 => vec![0x5f, 0x19, 0x56],
             2 => vec![0x5f, 0x57],
             3 => vec![0x5f; 1025],
+            6 => vec![0x60, depth as u8, 0x50, 0x0c],
+            7 => vec![0x60, depth as u8, 0x1e], // CLZ before Osaka
             _ => {
                 let mut bytes = vec![0x5f;depth];
                 bytes.push((if k==4 {0x80} else {0x90}) + depth as u8);

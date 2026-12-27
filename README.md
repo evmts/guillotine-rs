@@ -132,8 +132,10 @@ both fee caps and the value transfer. The block blob price applies even
 when execution reverts. Only execution gas earns a beneficiary tip.
 
 For outer calls, both methods return `ExecutionResult::Halt` for stack
-errors, invalid jump destinations and INVALID (0xfe). With accounting,
-a halt consumes the full limit. Commit the nonce and fee changes just as
+errors, invalid jump destinations, INVALID (0xfe), unknown instructions
+and instructions disabled on the selected fork. For a disabled instruction,
+a budget below the REVM instruction table cost yields basic out of gas
+before the activation check. With accounting, a halt consumes the full limit. Commit the nonce and fee changes just as
 for a revert. An explicit REVERT keeps its data and any remaining gas.
 
 Use REVM for delegated senders, authorization fee accounting,
@@ -212,12 +214,12 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 97 theorems across 2 modules, including halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 99 theorems across 2 modules, including inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
 | Differential tests | Halt reasons and fees, blob fees, random CLZ inputs, historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
-| Benchmarks | Fresh and reused ADD handles, paid INVALID, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
+| Benchmarks | Fresh and reused ADD handles, paid INVALID, unknown and inactive instructions, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
 
 The benchmark checks success, output bytes and logs against REVM before timing.
 Cold samples include cloning the database and constructing and dropping the adapter.

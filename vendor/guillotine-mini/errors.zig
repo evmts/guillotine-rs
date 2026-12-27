@@ -14,6 +14,7 @@ pub const CallError = error{
     InvalidBytecode,
     StaticCallViolation,
     InvalidOpcode,
+    OpcodeNotFound,
     RevertExecution,
     OutOfMemory,
     AllocationError,

@@ -388,6 +388,10 @@ mod tests {
     }
 
     fn assert_halt_tag(code: &[u8], expected: u8) {
+        assert_halt_budget(code, 100_000, expected);
+    }
+
+    fn assert_halt_budget(code: &[u8], budget: i64, expected: u8) {
         // SAFETY: each test owns one handle. All input buffers remain
         // readable until after the synchronous call and reset.
         unsafe {
@@ -397,7 +401,7 @@ mod tests {
             let z = zeros.as_ptr();
             assert_eq!(evm_halt_reason(h), 0);
             assert!(evm_set_bytecode(h, code.as_ptr(), code.len()));
-            assert!(evm_set_execution_context(h, 100_000, z, z, z, z, 0));
+            assert!(evm_set_execution_context(h, budget, z, z, z, z, 0));
             evm_set_blockchain_context(h, z, 1, 0, z, z, z, 30_000_000, z, z);
             assert!(!evm_execute(h));
             assert!(evm_has_result(h));
@@ -410,6 +414,15 @@ mod tests {
             assert_eq!(evm_halt_reason(h), 0);
             evm_destroy(h);
         }
+    }
+
+    #[test]
+    fn halt_clz_charge_precedes_activation_check() {
+        assert_halt_budget(&[0x1e], 4, 7);
+        assert_halt_budget(&[0x1e], 5, 6);
+        // A preceding PUSH0 uses two gas.
+        assert_halt_budget(&[0x5f, 0x1e], 6, 7);
+        assert_halt_budget(&[0x5f, 0x1e], 7, 6);
     }
 
     #[test]
@@ -435,8 +448,48 @@ mod tests {
         assert_halt_tag(&[0x5f, 0x5f, 0xfd], 0);
     }
     #[test]
-    fn halt_unclassified_opcode_is_not_invalid_fe() {
-        assert_halt_tag(&[0x0c], 0);
+    fn halt_low_gap() {
+        assert_halt_tag(&[0xc], 5);
+    }
+    #[test]
+    fn halt_reserved_system() {
+        assert_halt_tag(&[0xfb], 5);
+    }
+    #[test]
+    fn halt_reserved_eof() {
+        assert_halt_tag(&[0xef], 5);
+    }
+    #[test]
+    fn halt_jump_over_invalid() {
+        assert_halt_tag(&[0x60, 0x4, 0x56, 0xfe, 0x5b, 0xc], 5);
+    }
+    #[test]
+    fn halt_push_operand_not_executed() {
+        assert_halt_tag(&[0x60, 0xfe, 0xc], 5);
+    }
+    #[test]
+    fn halt_after_sstore() {
+        assert_halt_tag(&[0x60, 0x1, 0x5f, 0x55, 0xf], 5);
+    }
+    #[test]
+    fn halt_after_log() {
+        assert_halt_tag(&[0x5f, 0x5f, 0xa0, 0xaa], 5);
+    }
+    #[test]
+    fn halt_after_transient_write() {
+        assert_halt_tag(&[0x5f, 0x5f, 0x5d, 0xe1], 5);
+    }
+    #[test]
+    fn halt_clz_before_osaka() {
+        assert_halt_tag(&[0x1e], 6);
+    }
+    #[test]
+    fn halt_clz_with_operand() {
+        assert_halt_tag(&[0x5f, 0x1e], 6);
+    }
+    #[test]
+    fn halt_clz_after_store() {
+        assert_halt_tag(&[0x5f, 0x5f, 0x55, 0x1e], 6);
     }
     #[test]
     fn halt_non_jump_overflow_is_not_invalid_jump() {

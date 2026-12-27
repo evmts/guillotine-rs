@@ -59,7 +59,9 @@ use super::{database_bridge, error::EvmAdapterError, ffi, types};
 use revm::{
     context::{Context, TxEnv},
     context_interface::{
-        result::{ExecutionResult, HaltReason, Output, ResultAndState, SuccessReason},
+        result::{
+            ExecutionResult, HaltReason, OutOfGasError, Output, ResultAndState, SuccessReason,
+        },
         Cfg, Transaction,
     },
     database_interface::Database,
@@ -543,6 +545,9 @@ where
                 2 => Some(HaltReason::InvalidJump),
                 3 => Some(HaltReason::StackUnderflow),
                 4 => Some(HaltReason::StackOverflow),
+                5 => Some(HaltReason::OpcodeNotFound),
+                6 => Some(HaltReason::NotActivated),
+                7 => Some(HaltReason::OutOfGas(OutOfGasError::Basic)),
                 _ => return Err(EvmAdapterError::Ffi("evm_halt_reason")),
             };
             if let Some(reason) = halt {

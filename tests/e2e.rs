@@ -1525,7 +1525,7 @@ fn clz_is_unavailable_before_osaka() {
         .unwrap()
         .result;
     assert!(reference.is_halt());
-    assert!(!actual.is_success());
+    assert_eq!(actual, reference);
 }
 
 /// Compare execution cost and the refund before settlement. These short examples
@@ -2485,9 +2485,13 @@ mod transaction_accounting {
         use revm::context::result::HaltReason;
 
         fn halt(code: &[u8], reason: HaltReason) {
+            check_opcode_failure(code, SpecId::CANCUN, reason);
+        }
+
+        fn check_opcode_failure(code: &[u8], fork: SpecId, reason: HaltReason) {
             let tx = call();
             let limit = tx.gas_limit;
-            let got = compare(database(code), tx, SpecId::CANCUN, MINER);
+            let got = compare(database(code), tx, fork, MINER);
             assert_eq!(
                 got.result,
                 ExecutionResult::Halt {
@@ -2497,6 +2501,144 @@ mod transaction_accounting {
             );
             assert!(!got.state.contains_key(&CONTRACT));
             assert_eq!(got.state[&OWNER].info.nonce, 4);
+        }
+
+        #[test]
+        fn dispatch_reserved_low_byte() {
+            check_opcode_failure(&[0xc], SpecId::CANCUN, HaltReason::OpcodeNotFound);
+        }
+
+        #[test]
+        fn dispatch_reserved_high_byte() {
+            check_opcode_failure(&[0xfb], SpecId::CANCUN, HaltReason::OpcodeNotFound);
+        }
+
+        #[test]
+        fn dispatch_reserved_after_value_push() {
+            check_opcode_failure(
+                &[0x60, 0xfe, 0x21],
+                SpecId::CANCUN,
+                HaltReason::OpcodeNotFound,
+            );
+        }
+
+        #[test]
+        fn dispatch_reserved_after_storage_write() {
+            check_opcode_failure(
+                &[0x60, 0x1, 0x5f, 0x55, 0xf],
+                SpecId::CANCUN,
+                HaltReason::OpcodeNotFound,
+            );
+        }
+
+        #[test]
+        fn dispatch_reserved_after_log() {
+            check_opcode_failure(
+                &[0x5f, 0x5f, 0xa0, 0xaa],
+                SpecId::CANCUN,
+                HaltReason::OpcodeNotFound,
+            );
+        }
+
+        #[test]
+        fn dispatch_reserved_after_jump() {
+            check_opcode_failure(
+                &[0x60, 0x4, 0x56, 0xfe, 0x5b, 0xef],
+                SpecId::CANCUN,
+                HaltReason::OpcodeNotFound,
+            );
+        }
+
+        #[test]
+        fn dispatch_inactive_basefee() {
+            check_opcode_failure(&[0x48], SpecId::BERLIN, HaltReason::NotActivated);
+        }
+
+        #[test]
+        fn dispatch_inactive_push0() {
+            check_opcode_failure(&[0x5f], SpecId::LONDON, HaltReason::NotActivated);
+        }
+
+        #[test]
+        fn dispatch_inactive_blobhash() {
+            check_opcode_failure(&[0x49], SpecId::SHANGHAI, HaltReason::NotActivated);
+        }
+
+        #[test]
+        fn dispatch_inactive_blobbasefee() {
+            check_opcode_failure(&[0x4a], SpecId::SHANGHAI, HaltReason::NotActivated);
+        }
+
+        #[test]
+        fn dispatch_inactive_tload() {
+            check_opcode_failure(&[0x5c], SpecId::SHANGHAI, HaltReason::NotActivated);
+        }
+
+        #[test]
+        fn dispatch_inactive_tstore() {
+            check_opcode_failure(&[0x5d], SpecId::SHANGHAI, HaltReason::NotActivated);
+        }
+
+        #[test]
+        fn dispatch_inactive_mcopy() {
+            check_opcode_failure(&[0x5e], SpecId::SHANGHAI, HaltReason::NotActivated);
+        }
+
+        #[test]
+        fn dispatch_inactive_clz() {
+            check_opcode_failure(&[0x1e], SpecId::PRAGUE, HaltReason::NotActivated);
+        }
+
+        #[test]
+        fn every_unassigned_opcode_matches_revm() {
+            for op in 0..=u8::MAX {
+                if revm::bytecode::opcode::OpCode::new(op).is_none() {
+                    halt(&[op], HaltReason::OpcodeNotFound);
+                }
+            }
+        }
+
+        // REVM checks the instruction table's static charge before calling
+        // the handler, including when the current fork disables that handler.
+        #[test]
+        fn inactive_gas_boundary() {
+            use revm::context::result::OutOfGasError;
+            use revm::interpreter::{
+                host::DummyHost, instruction_table, interpreter::EthInterpreter,
+            };
+            let table = instruction_table::<EthInterpreter, DummyHost>();
+            for (fork, opcodes) in [
+                (SpecId::FRONTIER, &[0xf4][..]),
+                (SpecId::HOMESTEAD, &[0x3d, 0x3e, 0xfa, 0xfd]),
+                (SpecId::BYZANTIUM, &[0x1b, 0x1c, 0x1d, 0x3f, 0xf5]),
+                (SpecId::PETERSBURG, &[0x46, 0x47]),
+                (SpecId::BERLIN, &[0x48]),
+                (SpecId::LONDON, &[0x5f]),
+                (SpecId::SHANGHAI, &[0x49, 0x4a, 0x5c, 0x5d, 0x5e]),
+                (SpecId::PRAGUE, &[0x1e]),
+            ] {
+                for &op in opcodes {
+                    let cost = table[op as usize].static_gas();
+                    for available in cost.saturating_sub(1)..=cost {
+                        let mut tx = call();
+                        tx.gas_limit = 21_000 + available;
+                        let reason = if available < cost {
+                            HaltReason::OutOfGas(OutOfGasError::Basic)
+                        } else {
+                            HaltReason::NotActivated
+                        };
+                        let got = compare(database(&[op]), tx, fork, MINER);
+                        assert_eq!(
+                            got.result,
+                            ExecutionResult::Halt {
+                                reason,
+                                gas_used: 21_000 + available
+                            },
+                            "opcode {op:#x}, available {available}"
+                        );
+                    }
+                }
+            }
         }
 
         #[test]

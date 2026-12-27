@@ -802,9 +802,11 @@ pub fn Evm(comptime config: EvmConfig) type {
             // Execute the frame (don't cache pointer - it may become invalid during nested calls)
             self.frames.items[self.frames.items.len - 1].execute() catch |err| {
                 var failed = makeFailure(self.arena.allocator(), 0);
-                const op = self.frames.items[self.frames.items.len - 1].getCurrentOpcode() orelse return failed;
+                const fault = &self.frames.items[self.frames.items.len - 1];
+                const op = fault.getCurrentOpcode() orelse return failed;
                 failed.halt = switch (err) {
-                    error.InvalidOpcode => if (op == 0xfe) .invalid_fe else .none,
+                    error.OpcodeNotFound => .opcode_not_found,
+                    error.InvalidOpcode => CallResult.Halt.invalidOpcode(op, fault.gas_remaining),
                     error.InvalidJump => .invalid_jump,
                     // A destination too wide to index is also an invalid jump.
                     error.OutOfBounds => if (op == 0x56 or op == 0x57) .invalid_jump else .none,
