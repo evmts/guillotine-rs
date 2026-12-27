@@ -5,10 +5,20 @@ pub fn CallResult(config: anytype) type {
     return struct {
         const Self = @This();
 
+        // Stable C ABI tags for synchronous outer call errors.
+        pub const Halt = enum(u8) {
+            none = 0,
+            invalid_fe = 1,
+            invalid_jump = 2,
+            stack_underflow = 3,
+            stack_overflow = 4,
+        };
+
         success: bool,
         // Synchronous top-level calls only. Empty code and fallthrough are
         // STOP. A precompile returns like RETURN, even with empty output.
         completion_opcode: ?u8 = null,
+        halt: Halt = .none,
         gas_left: u64,
         output: []const u8,
         refund_counter: u64 = 0,

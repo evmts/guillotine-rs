@@ -800,9 +800,21 @@ pub fn Evm(comptime config: EvmConfig) type {
             defer _ = self.frames.pop();
 
             // Execute the frame (don't cache pointer - it may become invalid during nested calls)
-            self.frames.items[self.frames.items.len - 1].execute() catch {
-                // Return failure (arena will clean up)
-                return makeFailure(self.arena.allocator(), 0);
+            self.frames.items[self.frames.items.len - 1].execute() catch |err| {
+                var failed = makeFailure(self.arena.allocator(), 0);
+                const op = self.frames.items[self.frames.items.len - 1].getCurrentOpcode() orelse return failed;
+                failed.halt = switch (err) {
+                    error.InvalidOpcode => if (op == 0xfe) .invalid_fe else .none,
+                    error.InvalidJump => .invalid_jump,
+                    // A destination too wide to index is also an invalid jump.
+                    error.OutOfBounds => if (op == 0x56 or op == 0x57) .invalid_jump else .none,
+                    error.StackOverflow => .stack_overflow,
+                    // REVM 30's DUP and SWAP report StackOverflow on any
+                    // failed stack operation, including a missing source.
+                    error.StackUnderflow => if (op >= 0x80 and op <= 0x9f) .stack_overflow else .stack_underflow,
+                    else => .none,
+                };
+                return failed;
             };
 
             // Get frame results (refetch pointer after execution)

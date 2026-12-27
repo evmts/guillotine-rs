@@ -69,7 +69,8 @@ The native boundary consists of 28 `extern "C"` functions declared in [`src/guil
    - `BLOCKHASH` checks the full 256-bit operand before narrowing a past height to the native 64-bit block number. Only heights one to 256 blocks behind the current block reach the database. The callback copies the 32 stored bytes into a native word in big-endian order. A missing callback yields zero. Database errors follow the same path as failed storage reads.
    - All three callbacks are cleared before the stack context drops, including after partial registration failure.
 3. **Result & State Diff Mapping:**
-   - Error precedence is strictly deterministic: if `loader.into_error()` is `Some(err)`, `Err(EvmAdapterError::Db(err))` is returned first; otherwise `evm_execute(h) || evm_has_result(h)` distinguishes an engine-produced `ExecutionResult::Revert` from a fatal `EvmAdapterError::Ffi`.
+   - Error precedence is strictly deterministic: if `loader.into_error()` is `Some(err)`, `Err(EvmAdapterError::Db(err))` is returned first; otherwise `evm_execute(h) || evm_has_result(h)` distinguishes an engine-produced revert or halt from a fatal `EvmAdapterError::Ffi`.
+   - `evm_halt_reason` reads the synchronous outer call failure before reset. Tags 1 through 4 mean INVALID (0xfe), invalid jump, stack underflow and stack overflow. The REVM 30 interpreter reports stack overflow for a failed DUP or SWAP even if the source item is missing. Unknown tags are ABI errors. Zero means no classified halt. It covers successful calls, explicit reverts, missing results and failures outside this set. Other failures, including out of gas and failed deployments, still use the revert variant. A classified halt must exhaust the execution budget before applying the calldata floor. This check keeps the sender from receiving an unused gas credit.
    - `evm_completion_opcode` returns the successful synchronous outer frame’s terminating instruction. Empty code and fallthrough count as STOP. A short PUSH immediate is right-padded with zeroes before fallthrough. Successful precompiles count as RETURN. The query returns 256 before execution, on failure or after reset. Neither the output length nor the last child frame selects the exit reason.
    - Logs are extracted with a two-step size query (`evm_get_log` with empty buffer to discover `data_len`, then resize and copy), supporting arbitrary log payload sizes (including `> 4 KiB`) and up to 4 32-byte topics.
    - Ordinary top-level calls debit the sender and credit the recipient before execution. The native checkpoint covers the whole call tree, including any forwarding of the incoming value. A failure restores that checkpoint. The async path retains it across yields. If abandoning an async request, call `evm_reset` before installing new pre-state.
@@ -115,7 +116,7 @@ It does not check blob sidecars.
 
 See [accounting.rs](../src/guillotine_mini/accounting.rs) and
 [the differential tests](../tests/e2e.rs). Additional transaction types,
-native configuration and distinct exceptional halts remain in
+native configuration and the remaining exceptional halt reasons remain in
 [issue #2](https://github.com/evmts/guillotine-rs/issues/2).
 
 ## 3. `evm_reset` State Isolation

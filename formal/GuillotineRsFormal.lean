@@ -1080,4 +1080,15 @@ theorem reverted_blob_payment (balance limit used price count blobPrice : Nat)
   rw [Nat.add_assoc (balance - _) _ _, ← Nat.add_mul, Nat.sub_add_cancel h,
       Nat.add_assoc, Nat.sub_add_cancel funded]
 
+/-- An exceptional exit spends the execution budget plus intrinsic gas. -/
+theorem halt_full_charge (limit intrinsic price : Nat) (h : intrinsic ≤ limit) :
+    ((limit - intrinsic) + intrinsic) * price = limit * price := by
+  rw [Nat.sub_add_cancel h]
+
+/-- A calldata floor cannot justify accepting a partial native spend. -/
+theorem halt_partial_budget (limit intrinsic spent : Nat)
+    (h : spent < limit - intrinsic) :
+    0 < limit - (intrinsic + spent) := by
+  omega
+
 end GuillotineRsFormal

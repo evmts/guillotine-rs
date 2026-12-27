@@ -2480,6 +2480,85 @@ mod transaction_accounting {
         actual
     }
 
+    mod exceptional_calls {
+        use super::*;
+        use revm::context::result::HaltReason;
+
+        fn halt(code: &[u8], reason: HaltReason) {
+            let tx = call();
+            let limit = tx.gas_limit;
+            let got = compare(database(code), tx, SpecId::CANCUN, MINER);
+            assert_eq!(
+                got.result,
+                ExecutionResult::Halt {
+                    reason,
+                    gas_used: limit
+                }
+            );
+            assert!(!got.state.contains_key(&CONTRACT));
+            assert_eq!(got.state[&OWNER].info.nonce, 4);
+        }
+
+        #[test]
+        fn invalid_fe() {
+            halt(&[0xfe], HaltReason::InvalidFEOpcode);
+        }
+        #[test]
+        fn invalid_after_write() {
+            halt(&[0x60, 1, 0x5f, 0x55, 0xfe], HaltReason::InvalidFEOpcode);
+        }
+        #[test]
+        fn jump_past_end() {
+            halt(&[0x60, 3, 0x56], HaltReason::InvalidJump);
+        }
+        #[test]
+        fn jump_into_immediate() {
+            halt(&[0x60, 4, 0x56, 0x60, 0x5b], HaltReason::InvalidJump);
+        }
+        #[test]
+        fn conditional_jump() {
+            halt(&[0x60, 1, 0x5f, 0x57], HaltReason::InvalidJump);
+        }
+        #[test]
+        fn wide_jump() {
+            halt(&[0x5f, 0x19, 0x56], HaltReason::InvalidJump);
+        }
+        #[test]
+        fn missing_operand() {
+            halt(&[0x5f, 1], HaltReason::StackUnderflow);
+        }
+        #[test]
+        fn short_dup() {
+            // revm-interpreter 28 maps a failed DUP or SWAP to StackOverflow.
+            halt(&[0x5f, 0x81], HaltReason::StackOverflow);
+        }
+        #[test]
+        fn short_swap() {
+            halt(&[0x5f, 0x90], HaltReason::StackOverflow);
+        }
+        #[test]
+        fn missing_revert_length() {
+            halt(&[0x5f, 0xfd], HaltReason::StackUnderflow);
+        }
+        #[test]
+        fn stack_limit() {
+            halt(&[0x5f; 1025], HaltReason::StackOverflow);
+        }
+        #[test]
+        fn empty_revert_at_zero_gas_is_not_a_halt() {
+            let mut tx = call();
+            tx.gas_limit = 21_004;
+            let got = compare(database(&[0x5f, 0x5f, 0xfd]), tx, SpecId::CANCUN, MINER);
+            assert!(matches!(
+                got.result,
+                ExecutionResult::Revert {
+                    gas_used: 21_004,
+                    ..
+                }
+            ));
+        }
+    }
+
     mod blobs {
         use super::*;
         use revm::{

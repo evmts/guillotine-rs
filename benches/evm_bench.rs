@@ -247,6 +247,10 @@ fn main() {
         let miner = address!("3000000000000000000000000000000000000000");
         let mut funded = db.clone();
         funded.insert_account_info(
+            contract_stop,
+            AccountInfo::default().with_code(Bytecode::new_raw(Bytes::from_static(&[0xfe]))),
+        );
+        funded.insert_account_info(
             owner,
             AccountInfo {
                 balance: U256::from(1_000_000),
@@ -273,6 +277,21 @@ fn main() {
             .unwrap();
         let mut native = GuillotineMiniEvm::try_new(make()).unwrap();
         let mut oracle = make().build_mainnet();
+        let halt = TxEnv {
+            kind: TxKind::Call(contract_stop),
+            ..tx.clone()
+        };
+        let got = native.transact_with_accounting(halt.clone()).unwrap();
+        assert!(got.result.is_halt());
+        assert_eq!(got.result, oracle.transact(halt.clone()).unwrap().result);
+        results.push(run_bench("paid_invalid", iters, || {
+            native
+                .transact_with_accounting(black_box(halt.clone()))
+                .unwrap()
+        }));
+        results.push(run_bench("revm_paid_invalid", iters, || {
+            oracle.transact(black_box(halt.clone())).unwrap()
+        }));
         let blob = TxEnv {
             tx_type: 3,
             max_fee_per_blob_gas: 1,

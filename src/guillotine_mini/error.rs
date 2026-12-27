@@ -85,7 +85,7 @@
 //! - **Catastrophic Zig errors**: Cause process abort (panic/unreachable in Zig)
 //!
 //! Note: Normal EVM execution failures (reverts, out of gas) do NOT produce errors.
-//! They are returned as `ExecutionResult::Revert` or similar success variants.
+//! The adapter returns `ExecutionResult::Revert` or `ExecutionResult::Halt`.
 
 #[derive(Debug)]
 pub enum EvmAdapterError<DbErr> {

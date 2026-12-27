@@ -59,7 +59,7 @@ use super::{database_bridge, error::EvmAdapterError, ffi, types};
 use revm::{
     context::{Context, TxEnv},
     context_interface::{
-        result::{ExecutionResult, Output, ResultAndState, SuccessReason},
+        result::{ExecutionResult, HaltReason, Output, ResultAndState, SuccessReason},
         Cfg, Transaction,
     },
     database_interface::Database,
@@ -148,8 +148,9 @@ where
     ///
     /// The result includes changed balances, storage, nested deployments
     /// and the nonces spent by contract factories. The caller chooses whether
-    /// to commit the changes to its database. A native execution failure with
-    /// a result is mapped to a REVM revert.
+    /// to commit the changes to its database. Outer call stack errors, bad
+    /// jumps and INVALID return [ExecutionResult::Halt]. Other native
+    /// failures with a result still use [ExecutionResult::Revert].
     ///
     /// # Errors
     ///
@@ -533,9 +534,27 @@ where
                 output,
             }
         } else {
-            ExecutionResult::Revert {
-                gas_used: gas_used_u,
-                output: Bytes::from(output_buf),
+            // SAFETY: the result belongs to this live handle until reset.
+            // REVERT can consume the full budget with no data, so consult
+            // CallResult.Halt even if the call used all its gas and returned no bytes.
+            let halt = match unsafe { ffi::evm_halt_reason(self.handle) } {
+                0 => None,
+                1 => Some(HaltReason::InvalidFEOpcode),
+                2 => Some(HaltReason::InvalidJump),
+                3 => Some(HaltReason::StackUnderflow),
+                4 => Some(HaltReason::StackOverflow),
+                _ => return Err(EvmAdapterError::Ffi("evm_halt_reason")),
+            };
+            if let Some(reason) = halt {
+                ExecutionResult::Halt {
+                    reason,
+                    gas_used: gas_used_u,
+                }
+            } else {
+                ExecutionResult::Revert {
+                    gas_used: gas_used_u,
+                    output: Bytes::from(output_buf),
+                }
             }
         };
 

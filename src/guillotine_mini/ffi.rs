@@ -162,6 +162,9 @@ extern "C" {
     /// Returns 256 when there is no completion, including after reset.
     pub fn evm_completion_opcode(handle: *mut EvmHandle) -> u16;
 
+    /// Outer call failure tag from CallResult.Halt, zero when unclassified.
+    pub fn evm_halt_reason(handle: *mut EvmHandle) -> u8;
+
     /// Get length of output data
     pub fn evm_get_output_len(handle: *mut EvmHandle) -> usize;
 
@@ -382,6 +385,62 @@ mod tests {
             assert_eq!(execute(), [0; 32]);
             evm_destroy(handle);
         }
+    }
+
+    fn assert_halt_tag(code: &[u8], expected: u8) {
+        // SAFETY: each test owns one handle. All input buffers remain
+        // readable until after the synchronous call and reset.
+        unsafe {
+            let h = evm_create(b"Cancun".as_ptr(), 6, 0);
+            assert!(!h.is_null());
+            let zeros = [0u8; 32];
+            let z = zeros.as_ptr();
+            assert_eq!(evm_halt_reason(h), 0);
+            assert!(evm_set_bytecode(h, code.as_ptr(), code.len()));
+            assert!(evm_set_execution_context(h, 100_000, z, z, z, z, 0));
+            evm_set_blockchain_context(h, z, 1, 0, z, z, z, 30_000_000, z, z);
+            assert!(!evm_execute(h));
+            assert!(evm_has_result(h));
+            assert_eq!(evm_halt_reason(h), expected);
+            assert_eq!(evm_completion_opcode(h), 256);
+            if expected != 0 {
+                assert_eq!(evm_get_gas_remaining(h), 0);
+            }
+            evm_reset(h);
+            assert_eq!(evm_halt_reason(h), 0);
+            evm_destroy(h);
+        }
+    }
+
+    #[test]
+    fn halt_invalid() {
+        assert_halt_tag(&[0xfe], 1);
+    }
+    #[test]
+    fn halt_jump_to_push_data() {
+        assert_halt_tag(&[0x60, 1, 0x56], 2);
+    }
+    #[test]
+    fn halt_empty_pop() {
+        assert_halt_tag(&[0x50], 3);
+    }
+    #[test]
+    fn halt_full_dup() {
+        let mut code = vec![0x5f; 1024];
+        code.push(0x80);
+        assert_halt_tag(&code, 4);
+    }
+    #[test]
+    fn halt_revert_has_no_tag() {
+        assert_halt_tag(&[0x5f, 0x5f, 0xfd], 0);
+    }
+    #[test]
+    fn halt_unclassified_opcode_is_not_invalid_fe() {
+        assert_halt_tag(&[0x0c], 0);
+    }
+    #[test]
+    fn halt_non_jump_overflow_is_not_invalid_jump() {
+        assert_halt_tag(&[0x60, 1, 0x5f, 0x19, 0xf3], 0);
     }
 
     #[test]

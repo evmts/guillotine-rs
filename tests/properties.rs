@@ -382,3 +382,42 @@ proptest! {
         prop_assert_eq!(remaining + transfer + reward + gas * U256::from(base) + blob_burn, start);
     }
 }
+
+proptest! {
+    #[test]
+    fn classified_halts_burn_full_limit_and_revert_value(
+        limit in 30_000u64..1_000_000, price in 1u64..1_000,
+        value in any::<u32>(), depth in 0usize..16, k in 0u8..6,
+        data in proptest::collection::vec(any::<u8>(),0..65)
+    ) {
+        let sender = address!("2000000000000000000000000000000000000000");
+        let recipient = address!("3000000000000000000000000000000000000000");
+        let mut db = InMemoryDB::default();
+        let start = U256::from(u64::MAX);
+        db.insert_account_info(sender, AccountInfo{balance:start,..Default::default()});
+        let code = match k {
+            0 => vec![0xfe],
+            1 => vec![0x5f, 0x19, 0x56],
+            2 => vec![0x5f, 0x57],
+            3 => vec![0x5f; 1025],
+            _ => {
+                let mut bytes = vec![0x5f;depth];
+                bytes.push((if k==4 {0x80} else {0x90}) + depth as u8);
+                bytes
+            }
+        };
+        db.insert_account_info(recipient,AccountInfo::default().with_code(Bytecode::new_legacy(code.into())));
+        let make = || Context::mainnet().modify_cfg_chained(|cfg| cfg.spec=SpecId::PRAGUE)
+            .modify_block_chained(|b| b.basefee=0).with_db(db.clone());
+        let tx = TxEnv::builder().caller(sender).kind(TxKind::Call(recipient))
+            .gas_limit(limit).gas_price(u128::from(price)).value(U256::from(value))
+            .data(data.into()).build().unwrap();
+        let expected = make().build_mainnet().transact(tx.clone()).unwrap();
+        let got = GuillotineMiniEvm::new(make()).transact_with_accounting(tx).unwrap();
+        prop_assert!(got.result.is_halt());
+        prop_assert_eq!(&got.result,&expected.result);
+        prop_assert_eq!(got.result.gas_used(),limit);
+        prop_assert!(!got.state.contains_key(&recipient));
+        prop_assert_eq!(got.state[&sender].info.balance,start-U256::from(price*limit));
+    }
+}

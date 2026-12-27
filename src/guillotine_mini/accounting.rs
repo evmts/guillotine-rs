@@ -29,8 +29,8 @@ where
     /// blob price and the desired blob count limit on the context.
     ///
     /// The gas limit includes intrinsic costs. Commit the returned state to apply
-    /// fees, the sender nonce and any successful execution effects. Native
-    /// exceptional failures still use the adapter's revert representation.
+    /// fees, the sender nonce and any successful execution effects. Classified
+    /// outer call halts spend the full gas limit and roll back the transfer.
     /// Use [Self::transact] for execution alone.
     ///
     /// # Errors
@@ -182,6 +182,10 @@ fn settle_gas(
     if let ExecutionResult::Success { gas_refunded, .. } = result {
         post_execution::refund(spec, &mut gas, i64::try_from(*gas_refunded).ok()?);
     }
+    // Check before the calldata floor can mask a partial native spend.
+    if matches!(result, ExecutionResult::Halt { .. }) && gas.remaining() != 0 {
+        return None;
+    }
     post_execution::eip7623_check_gas_floor(&mut gas, initial);
     match result {
         ExecutionResult::Success {
@@ -192,8 +196,9 @@ fn settle_gas(
             *gas_used = gas.used();
             *gas_refunded = gas.refunded() as u64;
         }
-        ExecutionResult::Revert { gas_used, .. } => *gas_used = gas.used(),
-        ExecutionResult::Halt { .. } => return None,
+        ExecutionResult::Revert { gas_used, .. } | ExecutionResult::Halt { gas_used, .. } => {
+            *gas_used = gas.used()
+        }
     }
     Some(gas.used())
 }
@@ -215,6 +220,58 @@ mod tests {
             output: Output::Call(Bytes::new()),
         }
     }
+    fn halted(gas_used: u64) -> ExecutionResult {
+        ExecutionResult::Halt {
+            reason: revm::context::result::HaltReason::InvalidJump,
+            gas_used,
+        }
+    }
+
+    #[test]
+    fn halt_includes_intrinsic_gas() {
+        let mut r = halted(79_000);
+        assert_eq!(
+            settle_gas(
+                &mut r,
+                SpecId::CANCUN,
+                100_000,
+                InitialAndFloorGas::new(21_000, 0)
+            ),
+            Some(100_000)
+        );
+        assert_eq!(r, halted(100_000));
+    }
+
+    #[test]
+    fn halt_cannot_be_rounded_up_by_floor() {
+        let mut r = halted(78_999);
+        assert_eq!(
+            settle_gas(
+                &mut r,
+                SpecId::PRAGUE,
+                100_000,
+                InitialAndFloorGas::new(21_000, 100_000)
+            ),
+            None
+        );
+        assert_eq!(r, halted(78_999));
+    }
+
+    #[test]
+    fn halt_with_no_execution_budget() {
+        let mut r = halted(0);
+        assert_eq!(
+            settle_gas(
+                &mut r,
+                SpecId::CANCUN,
+                21_000,
+                InitialAndFloorGas::new(21_000, 0)
+            ),
+            Some(21_000)
+        );
+        assert_eq!(r, halted(21_000));
+    }
+
     #[test]
     fn legacy_half_cap_includes_intrinsic_cost() {
         let mut r = result(5_000, 15_000);

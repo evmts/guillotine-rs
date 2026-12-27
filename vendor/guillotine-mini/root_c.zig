@@ -497,6 +497,14 @@ export fn evm_has_result(handle: ?*EvmHandle) bool {
     return ctx.result != null;
 }
 
+/// See CallResult.Halt. Zero means no classified outer call halt.
+export fn evm_halt_reason(handle: ?*EvmHandle) u8 {
+    const h = handle orelse return 0;
+    const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
+    const result = ctx.result orelse return 0;
+    return @backingInt(result.halt);
+}
+
 /// The terminating opcode of the last successful synchronous call. A value
 /// outside the byte range means there is no successful completion to read.
 export fn evm_completion_opcode(handle: ?*EvmHandle) u16 {
