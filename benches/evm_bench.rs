@@ -320,6 +320,39 @@ fn main() {
         results.push(run_bench("revm_paid_identity", iters, || {
             oracle.transact(black_box(identity.clone())).unwrap()
         }));
+        // Same paid ADD and tip with a pre-existing sender designation.
+        {
+            let mut marked = funded.clone();
+            marked.insert_account_info(
+                owner,
+                AccountInfo::from_balance(U256::from(1_000_000))
+                    .with_code(Bytecode::new_eip7702(contract_stop)),
+            );
+            let context = || {
+                Context::mainnet()
+                    .modify_cfg_chained(|cfg| cfg.spec = SpecId::PRAGUE)
+                    .modify_block_chained(|b| {
+                        b.beneficiary = miner;
+                        b.basefee = 3;
+                    })
+                    .with_db(marked.clone())
+            };
+            let mut adapter = GuillotineMiniEvm::try_new(context()).unwrap();
+            let mut reference = context().build_mainnet();
+            let actual = adapter.transact_with_accounting(tx.clone()).unwrap();
+            let expected = reference.transact(tx.clone()).unwrap();
+            assert_eq!(actual.result, expected.result);
+            assert_eq!(actual.state[&owner].info, expected.state[&owner].info);
+            results.push(run_bench("designated_sender", iters, || {
+                adapter
+                    .transact_with_accounting(black_box(tx.clone()))
+                    .unwrap()
+                    .result
+            }));
+            results.push(run_bench("revm_designated_sender", iters, || {
+                reference.transact(black_box(tx.clone())).unwrap().result
+            }));
+        }
         let bad_sender = TxEnv {
             caller: load,
             ..tx.clone()

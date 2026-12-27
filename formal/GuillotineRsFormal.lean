@@ -1235,9 +1235,11 @@ theorem deposit_success_iff (homestead spurious london : Bool) (code : List UInt
   cases homestead <;> cases spurious <;> cases london <;> simp <;> split <;> simp_all <;> grind
 
 /-- Sender validation after the basic account read. A missing result
-    from a required lookup models a database error. -/
+    from a required lookup models a database error.
+    Delegated denotes a canonical designation with a matching account hash.
+    Malformed covers inconsistent marker fields or a mismatched hash. -/
 inductive SenderCode where
-  | empty | ordinary | delegated
+  | empty | ordinary | delegated | malformed
   deriving DecidableEq
 
 inductive SenderDecision where
@@ -1257,7 +1259,8 @@ def senderDecision (code : Option SenderCode) (emptyHash checkCode checkNonce : 
   | some kind =>
     if checkCode = true ∧ kind = .ordinary then .rejectCode
     else if checkNonce = true ∧ tx ≠ state then .nonce
-    else if emptyHash = true ∧ kind = .empty then .accept
+    else if (emptyHash = true ∧ kind = .empty) ∨
+            (emptyHash = false ∧ kind = .delegated) then .accept
     else .unsupported
 
 theorem sender_lookup_independence (inlineCode : Option SenderCode) (emptyHash : Bool)
@@ -1276,11 +1279,34 @@ theorem sender_code_before_nonce (emptyHash checkNonce : Bool) (tx state : Nat) 
 theorem sender_admission (code : Option SenderCode) (emptyHash checkCode checkNonce : Bool)
     (tx state : Nat) :
     senderDecision code emptyHash checkCode checkNonce tx state = .accept ↔
-      code = some .empty ∧ emptyHash = true ∧ (checkNonce = true → tx = state) := by
+      ((code = some .empty ∧ emptyHash = true) ∨
+       (code = some .delegated ∧ emptyHash = false)) ∧
+       (checkNonce = true → tx = state) := by
   cases code with
   | none => simp [senderDecision]
   | some kind =>
     cases kind <;> simp [senderDecision] <;> grind
+
+theorem malformed_sender_never_admitted (emptyHash checkCode checkNonce : Bool) (tx state : Nat) :
+    senderDecision (some .malformed) emptyHash checkCode checkNonce tx state ≠ .accept := by
+  simp [Ne, sender_admission]
+
+theorem designated_sender_nonce (checkCode : Bool) (tx state : Nat) (bad : tx ≠ state) :
+    senderDecision (some .delegated) false checkCode true tx state = .nonce := by
+  simp [senderDecision, bad]
+
+/-- The settled nonce includes the transaction itself and any committed
+    creations. Reverting the frame removes its extra increments. -/
+def settleSenderNonce (before : Nat) (reported : Nat) : Nat :=
+  max reported (before + 1)
+
+theorem sender_keeps_child_nonces (before children : Nat) :
+    settleSenderNonce before (before + 1 + children) = before + 1 + children := by
+  simp [settleSenderNonce]
+
+theorem sender_rollback_nonce (before : Nat) :
+    settleSenderNonce before before = before + 1 := by
+  simp [settleSenderNonce]
 
 /-- A typed first-frame designation selects instructions once, while
     state changes continue to use the transaction destination. -/

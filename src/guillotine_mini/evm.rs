@@ -655,6 +655,14 @@ where
                     }
                 }
             }
+            // A delegated self-call can write storage or create a child without
+            // changing its balance. Seed those updates from the prepaid account.
+            // Keep any transfer already reported by the native balance journal.
+            if let Some(sender) = prepaid {
+                state
+                    .entry(tx.caller)
+                    .or_insert_with(|| Account::from(sender.clone()));
+            }
             Self::merge_contract_changes(self.handle, db, &mut state)?;
             for index in 0..change_count {
                 let mut addr_bytes = [0; 20];

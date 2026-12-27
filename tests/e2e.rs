@@ -3118,21 +3118,186 @@ mod transaction_accounting {
             }
         }
 
+        fn designated(code: &[u8], detached: bool) -> InMemoryDB {
+            let mut db = setup(Bytecode::new_eip7702(CONTRACT), detached, FailMode::None).inner;
+            db.insert_account_info(
+                CONTRACT,
+                AccountInfo::from_balance(U256::from(21))
+                    .with_code(Bytecode::new_legacy(Bytes::copy_from_slice(code))),
+            );
+            db
+        }
+
+        fn paid(code: &[u8], tx: TxEnv, miner: Address) -> ResultAndState {
+            let mut result = None;
+            for detached in [false, true] {
+                let got = compare(
+                    designated(code, detached),
+                    tx.clone(),
+                    SpecId::PRAGUE,
+                    miner,
+                );
+                let owner = &got.state[&OWNER];
+                assert_eq!(
+                    owner.info.code_hash,
+                    Bytecode::new_eip7702(CONTRACT).hash_slow()
+                );
+                assert_eq!(owner.info.nonce, 4);
+                result = Some(got);
+            }
+            result.unwrap()
+        }
+
         #[test]
-        fn delegation_remains_unsupported() {
+        fn delegated_sender_pays_for_value_call() {
+            let got = paid(&[0], call(), MINER);
+            assert_eq!(got.state[&CONTRACT].info.balance, U256::from(65));
+        }
+
+        #[test]
+        fn delegated_sender_can_also_receive_the_tip() {
+            paid(&[0], call(), OWNER);
+        }
+
+        #[test]
+        fn delegated_sender_pays_for_a_revert() {
+            let got = paid(&[0x5f, 0x5f, 0xfd], call(), MINER);
+            assert!(matches!(got.result, ExecutionResult::Revert { .. }));
+        }
+
+        #[test]
+        fn delegated_sender_pays_for_a_halt() {
+            let got = paid(&[0xfe], call(), MINER);
+            assert_eq!(got.result.gas_used(), 100_000);
+        }
+
+        #[test]
+        fn delegated_sender_can_create() {
+            let tx = TxEnv {
+                kind: TxKind::Create,
+                data: Bytes::from_static(&[0x5f, 0x5f, 0xf3]),
+                ..call()
+            };
+            assert!(paid(&[0], tx, MINER).state[&OWNER.create(3)].is_created());
+        }
+
+        #[test]
+        fn delegated_sender_can_revert_creation() {
+            let tx = TxEnv {
+                kind: TxKind::Create,
+                data: Bytes::from_static(&[0x5f, 0x5f, 0xfd]),
+                ..call()
+            };
+            assert!(matches!(
+                paid(&[0], tx, MINER).result,
+                ExecutionResult::Revert { .. }
+            ));
+        }
+
+        #[test]
+        fn delegated_sender_self_call_runs_the_designated_code() {
+            let tx = TxEnv {
+                kind: TxKind::Call(OWNER),
+                value: U256::ZERO,
+                ..call()
+            };
+            let got = paid(&[0x30, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3], tx, MINER);
+            assert_eq!(&got.result.output().unwrap()[12..], OWNER.as_slice());
+        }
+
+        #[test]
+        fn delegated_sender_self_call_keeps_storage_on_owner() {
+            let tx = TxEnv {
+                kind: TxKind::Call(OWNER),
+                value: U256::ZERO,
+                ..call()
+            };
+            let got = paid(&[0x60, 42, 0x5f, 0x55, 0], tx, MINER);
+            assert_eq!(
+                got.state[&OWNER].storage[&U256::ZERO].present_value,
+                U256::from(42)
+            );
+            assert!(!got.state.contains_key(&CONTRACT));
+        }
+
+        #[test]
+        fn delegated_sender_does_not_run_its_own_code_for_an_unrelated_transfer() {
+            let tx = TxEnv {
+                kind: TxKind::Call(MINER),
+                ..call()
+            };
+            assert!(paid(&[0xfe], tx, MINER).result.is_success());
+        }
+
+        #[test]
+        fn delegated_sender_does_not_change_origin_or_caller() {
+            let got = paid(
+                &[0x32, 0x33, 0x14, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3],
+                call(),
+                MINER,
+            );
+            assert_eq!(
+                U256::from_be_slice(got.result.output().unwrap()),
+                U256::from(1)
+            );
+        }
+
+        #[test]
+        fn delegated_sender_self_transfer_keeps_the_prepaid_balance() {
+            let tx = TxEnv {
+                kind: TxKind::Call(OWNER),
+                ..call()
+            };
+            assert!(paid(&[0], tx, MINER).result.is_success());
+        }
+
+        #[test]
+        fn delegated_sender_creation_inside_a_call_spends_another_nonce() {
+            let tx = TxEnv {
+                kind: TxKind::Call(OWNER),
+                value: U256::ZERO,
+                ..call()
+            };
+            let got = compare(
+                designated(&[0x5f, 0x5f, 0x5f, 0xf0, 0x50, 0], true),
+                tx,
+                SpecId::PRAGUE,
+                MINER,
+            );
+            assert_eq!(got.state[&OWNER].info.nonce, 5);
+            assert!(got.state[&OWNER.create(4)].is_created());
+        }
+
+        #[test]
+        fn delegated_sender_reverted_creation_spends_only_the_transaction_nonce() {
+            let tx = TxEnv {
+                kind: TxKind::Call(OWNER),
+                value: U256::ZERO,
+                ..call()
+            };
+            let got = paid(&[0x5f, 0x5f, 0x5f, 0xf0, 0x50, 0x5f, 0x5f, 0xfd], tx, MINER);
+            assert!(!got.state.contains_key(&OWNER.create(4)));
+        }
+
+        #[test]
+        fn delegated_sender_commit_preserves_designation() {
             for detached in [false, true] {
                 let ctx = Context::mainnet()
                     .modify_cfg_chained(|cfg| cfg.spec = SpecId::PRAGUE)
-                    .with_db(setup(
-                        Bytecode::new_eip7702(CONTRACT),
-                        detached,
-                        FailMode::None,
-                    ));
+                    .with_db(designated(&[0], detached));
                 let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
-                assert!(matches!(
-                    evm.transact_with_accounting(call()),
-                    Err(EVMError::Custom(_))
-                ));
+                for nonce in 3..6 {
+                    let tx = TxEnv { nonce, ..call() };
+                    let got = evm.transact_with_accounting(tx).unwrap();
+                    assert_eq!(got.state[&OWNER].info.nonce, nonce + 1);
+                    evm.ctx.journaled_state.database.commit(got.state);
+                    let db = &mut evm.ctx.journaled_state.database;
+                    let info = db.basic(OWNER).unwrap().unwrap();
+                    assert_eq!(
+                        db.code_by_hash(info.code_hash).unwrap(),
+                        Bytecode::new_eip7702(CONTRACT)
+                    );
+                }
             }
         }
     }

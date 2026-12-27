@@ -11,7 +11,7 @@ use revm::{
     handler::{post_execution, pre_execution, validation},
     interpreter::{Gas, InitialAndFloorGas},
     primitives::{hardfork::SpecId, U256},
-    state::{Account, AccountInfo},
+    state::{Account, AccountInfo, Bytecode},
 };
 
 impl<BLOCK, CFG, DB, JOURNAL, CHAIN>
@@ -37,7 +37,8 @@ where
     ///
     /// Returns REVM header, transaction or database errors. An ordinary
     /// contract sender fails EIP-3607 with [InvalidTransaction::RejectCallerWithCode].
-    /// Unsupported envelopes, delegated senders and adapter errors use [EVMError::Custom].
+    /// Existing EIP-7702 designations may originate transactions. New authorizations,
+    /// malformed designations and unsupported envelopes use [EVMError::Custom].
     pub fn transact_with_accounting(
         &mut self,
         mut tx: TxEnv,
@@ -96,7 +97,9 @@ where
             .state
             .entry(caller)
             .or_insert_with(|| Account::from(sender));
-        owner.info.nonce = next;
+        // A successful CREATE in delegated sender code can spend additional
+        // nonces. On rollback only the transaction increment survives.
+        owner.info.nonce = owner.info.nonce.max(next);
         owner.mark_touch();
         credit(owner, price, limit - used)?;
         let tip = if spec >= SpecId::LONDON {
@@ -143,14 +146,25 @@ fn validate_sender<DB: Database>(
         disable_eip3607,
         disable_nonce_check,
     )?;
-    // REVM permits delegation and optionally skips EIP-3607. The adapter
-    // still requires a code-free sender, even for inconsistent DB entries.
-    if !sender.is_empty_code_hash() || sender.code.as_ref().is_some_and(|c| !c.is_empty()) {
+    if !supported_sender(&sender) {
         return Err(EVMError::Custom(
-            "accounting requires a sender without code".into(),
+            "unsupported or inconsistent sender code".into(),
         ));
     }
     Ok(sender)
+}
+
+// A designation describes the sender's stored code. Resolve its target only
+// when executing a call to that account. The marker fields are public, so
+// check both the canonical encoding and the account hash before prepayment.
+fn supported_sender(sender: &AccountInfo) -> bool {
+    match sender.code.as_ref() {
+        Some(code @ Bytecode::Eip7702(marker)) => {
+            code == &Bytecode::new_eip7702(marker.delegated_address)
+                && code.hash_slow() == sender.code_hash
+        }
+        code => sender.is_empty_code_hash() && code.is_none_or(Bytecode::is_empty),
+    }
 }
 
 fn check_envelope(tx: &TxEnv) -> Result<(), &'static str> {
@@ -231,7 +245,7 @@ mod tests {
 
     mod sender_checks {
         use super::*;
-        use revm::{database::InMemoryDB, primitives::Address, state::Bytecode};
+        use revm::{database::InMemoryDB, primitives::Address};
 
         fn check(
             info: AccountInfo,
@@ -303,7 +317,7 @@ mod tests {
         }
 
         #[test]
-        fn delegate_nonce_error_precedes_adapter_limit() {
+        fn delegated_sender_still_checks_nonce() {
             let mut info = AccountInfo::default().with_code(Bytecode::new_eip7702(Address::ZERO));
             info.nonce = 5;
             assert_eq!(
@@ -312,13 +326,92 @@ mod tests {
             );
         }
 
+        fn designated() -> AccountInfo {
+            AccountInfo::default().with_code(Bytecode::new_eip7702(Address::repeat_byte(0x45)))
+        }
+
         #[test]
-        fn delegation_marker_does_not_bypass_adapter_limit() {
-            let info = AccountInfo::default().with_code(Bytecode::new_eip7702(Address::ZERO));
-            assert!(matches!(
-                check(info, 0, true, true),
-                Err(EVMError::Custom(_))
-            ));
+        fn designation_is_valid_with_standard_checks() {
+            let info = designated();
+            assert_eq!(
+                check(info.clone(), 0, false, false).unwrap().code,
+                info.code
+            );
+        }
+
+        #[test]
+        fn designation_is_valid_with_disabled_checks() {
+            assert!(check(designated(), 1, true, true).is_ok());
+        }
+
+        #[test]
+        fn designation_is_valid_at_nonce_boundary() {
+            let mut info = designated();
+            info.nonce = u64::MAX - 1;
+            assert_eq!(
+                check(info, u64::MAX - 1, false, false).unwrap().nonce,
+                u64::MAX - 1
+            );
+        }
+
+        #[test]
+        fn high_nonce_still_fails_for_designation() {
+            assert_eq!(
+                check(designated(), 1, false, false).unwrap_err(),
+                EVMError::Transaction(InvalidTransaction::NonceTooHigh { tx: 1, state: 0 })
+            );
+        }
+
+        #[test]
+        fn designation_requires_nonempty_hash() {
+            let mut info = designated();
+            info.code_hash = AccountInfo::default().code_hash;
+            assert!(!supported_sender(&info));
+        }
+
+        #[test]
+        fn designation_requires_its_own_hash() {
+            let mut info = designated();
+            info.code_hash = Bytecode::new_eip7702(Address::ZERO).hash_slow();
+            assert!(!supported_sender(&info));
+        }
+
+        #[test]
+        fn designation_rejects_legacy_encoding() {
+            let bytes = designated().code.unwrap().original_bytes();
+            let info = AccountInfo::default().with_code(Bytecode::new_legacy(bytes));
+            assert!(!supported_sender(&info));
+        }
+
+        #[test]
+        fn designation_rejects_inconsistent_target() {
+            let mut info = designated();
+            let Some(Bytecode::Eip7702(marker)) = &mut info.code else {
+                unreachable!()
+            };
+            marker.delegated_address = Address::ZERO;
+            assert!(!supported_sender(&info));
+        }
+
+        #[test]
+        fn designation_rejects_unknown_version() {
+            let mut info = designated();
+            let Some(Bytecode::Eip7702(marker)) = &mut info.code else {
+                unreachable!()
+            };
+            marker.version = 1;
+            assert!(!supported_sender(&info));
+        }
+
+        #[test]
+        fn designation_rejects_truncated_encoding_even_with_matching_hash() {
+            let mut info = designated();
+            let Some(Bytecode::Eip7702(marker)) = &mut info.code else {
+                unreachable!()
+            };
+            marker.raw = Bytes::from_static(&[0xef, 1, 0]);
+            info.code_hash = info.code.as_ref().unwrap().hash_slow();
+            assert!(!supported_sender(&info));
         }
 
         #[test]

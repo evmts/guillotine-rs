@@ -121,7 +121,8 @@ See the [deployment tests](tests/e2e.rs).
 ### Transaction fees and sender nonces
 
 Use `evm.transact_with_accounting(tx)` with a `TxEnv` context for legacy,
-EIP-2930 or EIP-1559 calls and deployments from accounts without code.
+EIP-2930 or EIP-1559 calls and deployments from accounts with empty code or
+an existing EIP-7702 designation.
 Include intrinsic gas in the limit. The adapter validates the header,
 transaction, nonce and available funds using REVM 30, then executes with
 the prepaid balance. The result includes the capped refund, calldata
@@ -135,7 +136,12 @@ both entry points follow one hop to load the instructions. The destination
 keeps its own address, balance, stored code and storage. The source becomes
 warm without an extra access-list fee. Legacy bytecode with the same prefix
 still executes as legacy code. This follows REVM 30's typed database records.
-It does not apply new authorizations or enable delegated senders.
+A sender with an existing designation can also originate transactions.
+The adapter checks the designation and its hash before charging fees.
+A call to another account does not execute the sender’s designated code.
+A self-call executes that code with the prepaid balance and keeps storage
+and any committed child creation nonces on the sender. New authorization
+lists remain unsupported.
 
 With accounting, successful zero-value calls mark an existing destination
 as touched even if its balance and storage do not change. A revert discards
@@ -146,7 +152,8 @@ nonempty, the adapter asks the database for the code before checking the
 nonce. A failed lookup returns `EVMError::Database`. With EIP-3607 enabled,
 ordinary contract senders return
 `EVMError::Transaction(InvalidTransaction::RejectCallerWithCode)`.
-The adapter still requires a sender without code when EIP-3607 is disabled.
+Even with EIP-3607 disabled the adapter rejects ordinary contract senders
+and inconsistent designation records.
 
 From Cancun, `transact_with_accounting` also accepts EIP-4844 calls. Set
 the block blob price and, when needed, `cfg.max_blobs_per_tx`. Supply a
@@ -174,7 +181,7 @@ the destination. A precompile that reports insufficient gas yields
 `OutOfGas(Precompile)`. The identity precompile copies its input for
 15 gas plus three per 32-byte word, rounding a partial word up.
 
-Use REVM for delegated senders, authorization fee accounting,
+Use REVM for processing new authorizations and their fees,
 custom transaction types and other exceptional halt reasons. These
 limits and native configuration remain in [#2](https://github.com/evmts/guillotine-rs/issues/2).
 Rebuild the adapter to change the hardfork. Both methods reject block
@@ -250,12 +257,12 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 124 theorems across 2 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 130 theorems across 2 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
 | Differential tests | Halt reasons and fees, blob fees, random CLZ inputs, historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
-| Benchmarks | Fresh, reused and delegated ADD calls, contract sender rejection, paid rejected deployments, INVALID, unknown and inactive instructions, three kinds of gas exhaustion, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
+| Benchmarks | Fresh, reused and delegated ADD calls, designated sender fees, contract sender rejection, paid rejected deployments, INVALID, unknown and inactive instructions, three kinds of gas exhaustion, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
 
 The benchmark checks success, output bytes and logs against REVM before timing.
 Cold samples include cloning the database and constructing and dropping the adapter.

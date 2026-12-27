@@ -119,10 +119,18 @@ Sender validation uses the account record directly when code is inline or
 the code hash is empty. Otherwise it calls `code_by_hash` before validating
 the nonce. Database errors propagate unchanged. REVM checks EIP-3607 before
 the nonce and reports `RejectCallerWithCode` for ordinary contract senders.
-After those checks the adapter rejects delegated senders, any remaining
-nonempty code and inconsistent nonempty hashes. These adapter limits return
-`EVMError::Custom`. Rejection precedes prepayment and does not warm the
-account in the context journal.
+After those checks the adapter accepts empty code with an empty hash or
+a typed EIP-7702 designation whose version, address, raw bytes and code hash
+agree. Validation does not resolve the target. An inconsistent record or an
+ordinary contract sender with EIP-3607 disabled returns `EVMError::Custom`
+before prepayment. New authorization lists remain unsupported.
+
+On success, native balance updates take precedence over the prepaid sender
+record. If no such update exists, the prepaid record supplies the starting
+balance for storage and contract changes. This keeps a storage-only self-call
+from undoing the fee debit. Sender settlement retains any additional nonce
+increments from committed child creations. A reverted frame spends only the
+transaction nonce.
 
 The sender balance after prepayment replaces the eager seed before execution.
 Empty code and STOP can succeed with zero remaining gas. On failure the

@@ -423,3 +423,40 @@ proptest! {
         prop_assert_eq!(got.state[&sender].info.balance,start-U256::from(price*limit));
     }
 }
+
+proptest! {
+    #[test]
+    fn paid_designated_sender_matches_revm(
+        nonce in 0..u64::MAX, value in any::<u32>(), tip in 0u64..1024,
+        target in any::<[u8;20]>(), revert in any::<bool>(), detached in any::<bool>(),
+        owner_mines in any::<bool>(), input in proptest::collection::vec(any::<u8>(), 0..65)
+    ) {
+        let owner=address!("2000000000000000000000000000000000000000");
+        let to=address!("3000000000000000000000000000000000000000");
+        let miner=if owner_mines {owner} else {address!("4000000000000000000000000000000000000000")};
+        let mut db=InMemoryDB::default();
+        let marker=Bytecode::new_eip7702(target.into());
+        let mut info=AccountInfo{balance:U256::from(u64::MAX),nonce,..Default::default()}.with_code(marker.clone());
+        if detached {
+            db.cache.contracts.insert(info.code_hash,info.code.take().unwrap());
+        }
+        db.insert_account_info(owner,info);
+        let code=if revert {Bytes::from_static(&[0x5f,0x5f,0xfd])} else {Bytes::from_static(&[0])};
+        db.insert_account_info(to,AccountInfo::default().with_code(Bytecode::new_legacy(code)));
+        let make=||Context::mainnet().modify_cfg_chained(|cfg|cfg.spec=SpecId::PRAGUE)
+          .modify_block_chained(|b|{b.basefee=7;b.beneficiary=miner;}).with_db(db.clone());
+        let tx=TxEnv::builder().caller(owner).nonce(nonce).kind(TxKind::Call(to))
+            .gas_limit(100_000).gas_price(u128::from(7+tip)).gas_priority_fee(Some(u128::from(tip)))
+            .value(U256::from(value)).data(input.into()).build().unwrap();
+        let expected=make().build_mainnet().transact(tx.clone()).unwrap();
+        let got=GuillotineMiniEvm::new(make()).transact_with_accounting(tx).unwrap();
+        prop_assert_eq!(&got.result,&expected.result);
+        for addr in [owner,miner,to] {
+            let touched=|r:&revm::context::result::ResultAndState|r.state.get(&addr).filter(|a|a.is_touched())
+                .map(|a|(a.info.balance,a.info.nonce,a.info.code_hash));
+            prop_assert_eq!(touched(&got),touched(&expected));
+        }
+        prop_assert_eq!(got.state[&owner].info.code_hash,marker.hash_slow());
+        prop_assert_eq!(got.state[&owner].info.nonce,nonce+1);
+    }
+}
