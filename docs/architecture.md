@@ -42,10 +42,11 @@
 The native boundary consists of 28 `extern "C"` functions declared in [`src/guillotine_mini/ffi.rs`](../src/guillotine_mini/ffi.rs) and exported from [`vendor/guillotine-mini/root_c.zig`](../vendor/guillotine-mini/root_c.zig).
 
 - **Opaque Handle Ownership:** `evm_create` heap-allocates a Zig `ExecutionContext` and an in-place initialized `Evm` instance, returning `*mut EvmHandle` (or `null` on unsupported hardfork, invalid log level `>= 5`, or OOM). `GuillotineMiniEvm<CTX>` owns this pointer exclusively and frees all native allocations in `Drop` via `evm_destroy`.
-- **Concurrency Safety:** `GuillotineMiniEvm` implements `Send` and `Sync` when `CTX` does; every mutating FFI entry point is gated behind `&mut self` on `transact(&mut self, tx)`, guaranteeing single-threaded exclusive access to `handle` during execution.
+- **Concurrency Safety:** `GuillotineMiniEvm` implements `Send` and `Sync` when `CTX` does; every mutating FFI entry point is gated behind `&mut self` on both transaction methods, guaranteeing single-threaded exclusive access to `handle` during execution.
 - **Primitive Marshaling (`src/guillotine_mini/types.rs`):**
   - `Address` <-> `[u8; 20]` (raw 20-byte slice)
   - `U256` <-> `[u8; 32]` (big-endian unsigned 256-bit word)
+  - Block number and timestamp must fit in a native unsigned 64-bit word. Checked conversions reject larger values before the first account sync.
   - Gas limit `u64` -> `i64` checked via `i64::try_from`; returned `i64` gas clamped to non-negative `u64` via `gas.max(0) as u64`.
 - **Allocate-Before-Free Updates:** Setters in `root_c.zig` (`evm_set_bytecode`, `evm_set_execution_context`, `evm_set_access_list_addresses`, `evm_set_access_list_storage_keys`, `evm_set_blob_hashes`) allocate and copy replacement buffers before freeing prior buffers, so allocation failure returns `false` without corrupting live context state.
 - **ABI Drift Protection:** `node .smithers/scripts/check-ffi-parity.mjs` parses both `ffi.rs` and `root_c.zig` to fail CI if any symbol name or argument arity diverges.
@@ -60,7 +61,7 @@ The native boundary consists of 28 `extern "C"` functions declared in [`src/guil
 
 1. **Hardfork Selection (`try_new`):** Maps all 20 supported `revm::primitives::hardfork::SpecId` variants (`FRONTIER` / `FRONTIER_THAWING` -> `"Frontier"`, through `PRAGUE` -> `"Prague"` and `OSAKA` -> `"Osaka"`). Any unknown future spec fails cleanly with `EvmAdapterError::Ffi("unsupported hardfork")`.
 2. **Pre-State & Lazy Database Bridging (`src/guillotine_mini/database_bridge.rs`):**
-   - Sets `GASPRICE` from REVM's `Transaction::effective_gas_price` on every call. Legacy and EIP-2930 calls expose the specified price. Dynamic fees use the base fee plus tip, capped at the maximum fee. This supplies opcode context only and does not charge the sender.
+   - Sets `GASPRICE` from REVM's `Transaction::effective_gas_price` on every call. Legacy and EIP-2930 calls expose the specified price. Dynamic fees use the base fee plus tip, capped at the maximum fee. The setter supplies opcode context. The accounting method handles the actual charge separately.
    - Eagerly synchronizes `tx.caller` and, for an ordinary call, the target contract account (`balance`, `nonce`, `code` via `basic()` + `code_by_hash()` fallback when `code_hash != KECCAK_EMPTY`).
    - Registers scoped C ABI callbacks (`StorageLoader::load`, `StorageLoader::load_account` and `StorageLoader::load_block_hash`) pointing to a stack-pinned `StorageLoader<'_, DB>` during `evm_execute` or `evm_execute_create`.
    - When native execution hits an absent storage slot or an uncached account during a nested call, `BALANCE`, `EXTCODESIZE` or `EXTCODECOPY`, Zig invokes the callback, which queries REVM's `DB`, caches any loaded code buffer inside `loader.code` until Zig copies it, and captures the first `DB::Error` while returning `false` to abort execution cleanly.
@@ -80,11 +81,34 @@ The native boundary consists of 28 `extern "C"` functions declared in [`src/guil
    - A nested `CALL`, `CREATE` or `CREATE2` frame that fails undoes its storage, transient storage, balances, nonces, code, logs, refunds, warm accesses and self-destruct marks through one native checkpoint, so none of them reach the result. [`tests/frame_rollback.rs`](../tests/frame_rollback.rs) compares this with REVM.
    - `CALLCODE` requires the executing account to cover the supplied value, including any funds just received. Insufficient funds return the child gas without executing code. A funded call leaves the balance unchanged. The nested creation path checks the 24,576-byte runtime limit from Spurious Dragon onward. The differential tests compare gas, logs, output and state with REVM.
    - On Frontier, insufficient deposit gas leaves the constructor effects in place with empty code. From Homestead it fails the creation. From Spurious Dragon the new account starts with nonce one before the constructor runs. London rejects runtime code beginning with `0xef` for both `CREATE` and `CREATE2`. The differential suite checks address derivation, balances, storage, output, logs and gas across those boundaries.
-   - **Documented Scope:** The adapter reports native execution gas (excluding all intrinsic gas). Full transaction validation, fees, ordinary call sender nonces and exceptional halt classification are tracked in [issue #2](https://github.com/evmts/guillotine-rs/issues/2).
+
+### Optional transaction accounting
+
+`transact` forwards the full execution budget. With a `TxEnv` context,
+`transact_with_accounting` first runs REVM header and envelope validation,
+intrinsic gas pricing, caller checks and fee deduction. It accepts legacy,
+access-list and dynamic-fee transactions from accounts without code.
+It rejects unsupported envelopes, a changed hardfork or disabled fee charging.
+The context transaction is restored immediately after validation.
+Calls start with the next nonce. Creation passes the original nonce to the
+native constructor path so the address derivation and increment happen once.
+
+The sender balance after prepayment replaces the eager seed before execution.
+Empty code and STOP can succeed with zero remaining gas. On failure the
+frame rolls back while the fee and consumed nonce survive. On success even
+a transfer that exactly restores the original balance must reach settlement.
+REVM caps the refund against total spent gas and applies the calldata floor.
+Unused gas goes back to the caller and the beneficiary receives the tip
+after the London base fee deduction. Both credits merge with existing changes,
+including when the beneficiary is the caller or the destination.
+See [accounting.rs](../src/guillotine_mini/accounting.rs) and
+[the differential tests](../tests/e2e.rs). Additional transaction types,
+native configuration and distinct exceptional halts remain in
+[issue #2](https://github.com/evmts/guillotine-rs/issues/2).
 
 ## 3. `evm_reset` State Isolation
 
-A single `GuillotineMiniEvm` handle can execute arbitrarily many sequential transactions without cross-call contamination. At the beginning of every `transact()`, `evm_reset(self.handle)` executes in `vendor/guillotine-mini/root_c.zig`:
+A single `GuillotineMiniEvm` handle can execute arbitrarily many sequential transactions without cross-call contamination. At the beginning of either transaction method, `evm_reset(self.handle)` executes in `vendor/guillotine-mini/root_c.zig`:
 
 1. Snapshots `const hardfork = ctx.evm.hardfork`.
 2. Clears `ctx.result = null`.

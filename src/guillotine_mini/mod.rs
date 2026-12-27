@@ -4,6 +4,7 @@
 //! and [`database_bridge`] modules expose lower-level functions for callers
 //! that manage their own native handle.
 
+mod accounting;
 pub mod database_bridge;
 pub mod error;
 pub mod evm;

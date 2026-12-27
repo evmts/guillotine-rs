@@ -1023,4 +1023,34 @@ theorem create_revert_keeps_nonce (sender target value nonce : Nat) :
       (nonce + 1, (sender, target)) ∧ nonce < nonce + 1 := by
   exact ⟨rfl, Nat.lt_succ_self _⟩
 
+/-- Total transaction gas includes the intrinsic charge. The capped
+    refund is applied before the calldata floor. -/
+def chargedGas (intrinsic execution refund floor : Nat) : Nat :=
+  max (intrinsic + execution - refund) floor
+
+theorem charged_gas_bounds (intrinsic execution refund floor limit : Nat)
+    (budget : intrinsic + execution ≤ limit) (valid : floor ≤ limit) :
+    floor ≤ chargedGas intrinsic execution refund floor ∧
+    chargedGas intrinsic execution refund floor ≤ limit := by
+  unfold chargedGas
+  omega
+
+theorem floor_masks_refund (intrinsic execution refund floor : Nat)
+    (binds : intrinsic + execution ≤ floor + refund) :
+    chargedGas intrinsic execution refund floor = floor := by
+  unfold chargedGas
+  omega
+
+/-- Up-front gas splits into reimbursement, priority fee and base fee burn.
+    Valid for both successful calls and reverts. -/
+theorem fee_split (limit used base tip : Nat) (h : used ≤ limit) :
+    (limit - used) * (base + tip) + used * base + used * tip =
+      limit * (base + tip) := by
+  rw [Nat.add_assoc, ← Nat.mul_add, ← Nat.add_mul, Nat.sub_add_cancel h]
+
+theorem sender_net_fee (balance limit used price : Nat)
+    (funded : limit * price ≤ balance) (h : used ≤ limit) :
+    balance - limit * price + (limit - used) * price + used * price = balance := by
+  rw [Nat.add_assoc, ← Nat.add_mul, Nat.sub_add_cancel h, Nat.sub_add_cancel funded]
+
 end GuillotineRsFormal

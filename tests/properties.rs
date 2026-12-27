@@ -299,3 +299,38 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    #[test]
+    fn dynamic_fee_transfers_conserve_value_after_base_fee_burn(
+        base in 0u64..1000, cap in 0u64..1000, tip in 0u64..1000,
+        value in any::<u32>(), nonce in 0..u64::MAX, revert in any::<bool>(),
+        data in proptest::collection::vec(any::<u8>(), 0..65), prague in any::<bool>()
+    ) {
+        let sender=address!("2000000000000000000000000000000000000000");
+        let recipient=address!("3000000000000000000000000000000000000000");
+        let miner=address!("4000000000000000000000000000000000000000");
+        let mut db=InMemoryDB::default();
+        let start=U256::from(u64::MAX);
+        db.insert_account_info(sender,AccountInfo{balance:start,nonce,..Default::default()});
+        let code=if revert {Bytes::from_static(&[0x5f,0x5f,0xfd])} else {Bytes::from_static(&[0])};
+        db.insert_account_info(recipient,AccountInfo::default().with_code(Bytecode::new_legacy(code)));
+        let make=||Context::mainnet().modify_cfg_chained(|cfg|cfg.spec=if prague {SpecId::PRAGUE} else {SpecId::CANCUN})
+          .modify_block_chained(|b|{b.basefee=base;b.beneficiary=miner;}).with_db(db.clone());
+        let tx=TxEnv::builder().caller(sender).nonce(nonce).kind(TxKind::Call(recipient))
+            .gas_limit(100_000).gas_price(u128::from(base+cap)).gas_priority_fee(Some(u128::from(tip.min(base+cap))))
+            .value(U256::from(value)).data(data.into()).build().unwrap();
+        let expected=make().build_mainnet().transact(tx.clone()).unwrap();
+        let got=GuillotineMiniEvm::new(make()).transact_with_accounting(tx).unwrap();
+        prop_assert_eq!(&got.result,&expected.result);
+        let gas=U256::from(got.result.gas_used());
+        let remaining=got.state[&sender].info.balance;
+        let reward=got.state[&miner].info.balance;
+        let transfer=got.state.get(&recipient).map(|a|a.info.balance).unwrap_or_default();
+        prop_assert_eq!(remaining,expected.state[&sender].info.balance);
+        prop_assert_eq!(got.state[&sender].info.nonce,nonce+1);
+        prop_assert_eq!(reward,gas*U256::from(tip.min(cap)));
+        prop_assert_eq!(transfer,if revert {U256::ZERO} else {U256::from(value)});
+        prop_assert_eq!(remaining+transfer+reward+gas*U256::from(base),start);
+    }
+}

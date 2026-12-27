@@ -650,17 +650,8 @@ fn fuzz_gas_limit_boundary_values() {
         .with_db(db);
     let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
 
-    // Native CallParams::validate rejects gas_limit == 0 cleanly as a Revert (0 gas used).
-    let zero_gas_tx = TxEnv::builder()
-        .kind(TxKind::Call(contract))
-        .gas_limit(0)
-        .build()
-        .unwrap();
-    let zero_outcome = evm.transact(zero_gas_tx).unwrap();
-    assert!(!zero_outcome.result.is_success());
-    assert_eq!(zero_outcome.result.gas_used(), 0);
-
-    for accepted in [1u64, 21_000, 30_000_000, i64::MAX as u64] {
+    // STOP still succeeds after intrinsic charges consume the whole limit.
+    for accepted in [0u64, 1, 21_000, 30_000_000, i64::MAX as u64] {
         let tx = TxEnv::builder()
             .kind(TxKind::Call(contract))
             .gas_limit(accepted)

@@ -10,7 +10,8 @@
 //! execution first calls it, and loads each storage slot when execution first
 //! reads it.
 //!
-//! Complete transaction accounting, failure classification, and native configuration
+//! Use [GuillotineMiniEvm::transact_with_accounting] for standard sender fees and nonces.
+//! Additional transaction types, failure classification, and native configuration
 //! are tracked in [issue #2](https://github.com/evmts/guillotine-rs/issues/2).
 //!
 //! # Examples
@@ -63,13 +64,15 @@ use revm::{
     },
     database_interface::Database,
     primitives::{hardfork::SpecId, Bytes, Log as RevmLog, LogData, TxKind, B256, U256},
-    state::{Account, Bytecode, EvmState, EvmStorageSlot},
+    state::{Account, AccountInfo, Bytecode, EvmState, EvmStorageSlot},
 };
 
 /// REVM-compatible EVM using guillotine-mini as the execution engine
 pub struct GuillotineMiniEvm<CTX> {
     /// REVM context (contains database, config, transaction)
     pub ctx: CTX,
+    /// Hardfork selected when allocating the native handle.
+    pub(super) spec: SpecId,
     /// FFI handle to guillotine-mini EVM instance
     handle: *mut ffi::EvmHandle,
 }
@@ -129,7 +132,11 @@ where
         if handle.is_null() {
             return Err(EvmAdapterError::Ffi("evm_create"));
         }
-        Ok(Self { ctx, handle })
+        Ok(Self {
+            spec: ctx.cfg.spec(),
+            ctx,
+            handle,
+        })
     }
 
     /// Execute a call or deploy a contract using the current database and block context.
@@ -149,9 +156,26 @@ where
     /// Returns a database or FFI error if pre-state, execution, or result
     /// extraction fails.
     pub fn transact(&mut self, tx: TxEnv) -> Result<ResultAndState, EvmAdapterError<DB::Error>> {
-        // SAFETY: this adapter owns the live handle and transact takes an exclusive borrow.
-        unsafe { ffi::evm_reset(self.handle) };
+        self.reset();
+        self.execute(tx, None)
+    }
 
+    pub(super) fn reset(&mut self) {
+        // SAFETY: this adapter owns the live handle and holds an exclusive borrow.
+        unsafe { ffi::evm_reset(self.handle) };
+    }
+
+    // Both entry points reset before validation. The prepaid account carries
+    // the post-deduction balance and, for calls only, the incremented nonce.
+    pub(super) fn execute(
+        &mut self,
+        tx: TxEnv,
+        prepaid: Option<&AccountInfo>,
+    ) -> Result<ResultAndState, EvmAdapterError<DB::Error>> {
+        let number = u64::try_from(self.ctx.block.number())
+            .map_err(|_| EvmAdapterError::Ffi("block number exceeds the native range"))?;
+        let timestamp = u64::try_from(self.ctx.block.timestamp())
+            .map_err(|_| EvmAdapterError::Ffi("block timestamp exceeds the native range"))?;
         let gas_limit = i64::try_from(tx.gas_limit)
             .map_err(|_| EvmAdapterError::Ffi("gas limit exceeds the native range"))?;
 
@@ -186,13 +210,16 @@ where
                 (addr, code)
             }
             TxKind::Create => {
-                let mut sender = self
-                    .ctx
-                    .journaled_state
-                    .db_mut()
-                    .basic(tx.caller)
-                    .map_err(EvmAdapterError::Db)?
-                    .unwrap_or_default();
+                let mut sender = match prepaid {
+                    Some(info) => info.clone(),
+                    None => self
+                        .ctx
+                        .journaled_state
+                        .db_mut()
+                        .basic(tx.caller)
+                        .map_err(EvmAdapterError::Db)?
+                        .unwrap_or_default(),
+                };
                 if !self.ctx.cfg.is_nonce_check_disabled() && sender.nonce != tx.nonce {
                     return Err(EvmAdapterError::Ffi("creation nonce mismatch"));
                 }
@@ -220,6 +247,23 @@ where
             // The creation path loads its target on demand for collision checks.
             if creator.is_none() {
                 database_bridge::sync_account_to_ffi(self.handle, db, contract_addr)?;
+            }
+        }
+
+        // Override both eager seeds (including a self-call). The setter copies
+        // fixed-size values into native pre-state, outside the frame checkpoint.
+        if let Some(info) = prepaid {
+            let addr = types::address_to_bytes(&tx.caller);
+            let amount = types::u256_to_be_bytes(&info.balance);
+            // SAFETY: the exclusive live handle and 20/32-byte arrays remain
+            // valid for both synchronous calls. No pointers are retained.
+            unsafe {
+                if !ffi::evm_set_balance(self.handle, addr.as_ptr(), amount.as_ptr()) {
+                    return Err(EvmAdapterError::Ffi("evm_set_balance"));
+                }
+                if !ffi::evm_set_nonce(self.handle, addr.as_ptr(), info.nonce) {
+                    return Err(EvmAdapterError::Ffi("evm_set_nonce"));
+                }
             }
         }
 
@@ -283,8 +327,8 @@ where
             ffi::evm_set_blockchain_context(
                 self.handle,
                 chain_id_bytes.as_ptr(),
-                block.number().to::<u64>(),
-                block.timestamp().to::<u64>(),
+                number,
+                timestamp,
                 difficulty_bytes.as_ptr(),
                 prevrandao_bytes.as_ptr(),
                 coinbase_bytes.as_ptr(),
@@ -541,7 +585,12 @@ where
                         && value.is_zero()
                         && unsafe { ffi::evm_legacy_touch_survives(self.handle, cursor) };
                     let mut info = before.unwrap_or_default();
-                    if created_empty || info.balance != value {
+                    // A payment back to a prepaid sender can exactly restore
+                    // its original balance. Keep that write for reimbursement.
+                    if created_empty
+                        || info.balance != value
+                        || (prepaid.is_some() && addr == tx.caller)
+                    {
                         info.balance = value;
                         let mut account = Account::from(info);
                         account.mark_touch();

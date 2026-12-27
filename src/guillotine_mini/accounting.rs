@@ -1,0 +1,328 @@
+//! Opt-in fee settlement for transactions from externally owned accounts.
+use super::{EvmAdapterError, GuillotineMiniEvm};
+use revm::{
+    context::{Context, TxEnv},
+    context_interface::{
+        result::{EVMError, ExecutionResult, InvalidTransaction, ResultAndState},
+        transaction::TransactionType,
+        Block, Cfg, JournalTr, Transaction,
+    },
+    database_interface::Database,
+    handler::{post_execution, pre_execution, validation},
+    interpreter::{Gas, InitialAndFloorGas},
+    primitives::{hardfork::SpecId, U256},
+    state::Account,
+};
+
+impl<BLOCK, CFG, DB, JOURNAL, CHAIN>
+    GuillotineMiniEvm<Context<BLOCK, TxEnv, CFG, DB, JOURNAL, CHAIN>>
+where
+    BLOCK: Block,
+    CFG: Cfg<Spec = SpecId>,
+    DB: Database,
+    JOURNAL: JournalTr<Database = DB>,
+{
+    /// Validate, execute and settle a legacy, EIP-2930 or EIP-1559 transaction.
+    ///
+    /// The gas limit includes intrinsic costs. Commit the returned state to apply
+    /// fees, the sender nonce and any successful execution effects. Native
+    /// exceptional failures still use the adapter's revert representation.
+    /// Use [Self::transact] for execution alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns REVM header, transaction or database errors. Unsupported envelopes,
+    /// delegated senders and adapter errors use [EVMError::Custom].
+    pub fn transact_with_accounting(
+        &mut self,
+        mut tx: TxEnv,
+    ) -> Result<ResultAndState, EVMError<DB::Error>> {
+        self.reset();
+        let spec = self.ctx.cfg.spec();
+        if spec != self.spec || self.ctx.cfg.is_fee_charge_disabled() {
+            return Err(EVMError::Custom(
+                "incompatible transaction configuration".into(),
+            ));
+        }
+        check_envelope(&tx).map_err(|msg| EVMError::Custom(msg.into()))?;
+        // REVM validates the transaction in the context. Restore the caller's
+        // context before propagating validation errors or invoking callbacks.
+        std::mem::swap(&mut tx, &mut self.ctx.tx);
+        let validation = validation::validate_env::<_, EVMError<DB::Error>>(&mut self.ctx);
+        std::mem::swap(&mut tx, &mut self.ctx.tx);
+        validation?;
+        let initial =
+            validation::validate_initial_tx_gas(&tx, spec, self.ctx.cfg.is_eip7623_disabled())?;
+        let caller = tx.caller;
+        let mut sender = self
+            .ctx
+            .journaled_state
+            .db_mut()
+            .basic(caller)?
+            .unwrap_or_default();
+        if !sender.is_empty_code_hash() || sender.code.as_ref().is_some_and(|c| !c.is_empty()) {
+            return Err(EVMError::Custom(
+                "accounting requires a sender without code".into(),
+            ));
+        }
+        pre_execution::validate_account_nonce_and_code(
+            &mut sender,
+            tx.nonce,
+            false,
+            self.ctx.cfg.is_nonce_check_disabled(),
+        )?;
+        let next = sender
+            .nonce
+            .checked_add(1)
+            .ok_or(InvalidTransaction::NonceOverflowInTransaction)?;
+        // Also guard the payment sum when the balance check is disabled.
+        tx.max_balance_spending()?;
+        sender.balance = pre_execution::calculate_caller_fee(
+            sender.balance,
+            &tx,
+            &self.ctx.block,
+            &self.ctx.cfg,
+        )?;
+        if tx.kind.is_call() {
+            sender.nonce = next;
+        }
+        let limit = tx.gas_limit;
+        let base = u128::from(self.ctx.block.basefee());
+        let price = tx.effective_gas_price(base);
+        tx.gas_limit -= initial.initial_gas;
+        let mut out = self.execute(tx, Some(&sender)).map_err(|err| match err {
+            EvmAdapterError::Db(e) => EVMError::Database(e),
+            EvmAdapterError::Ffi(msg) => EVMError::Custom(msg.into()),
+        })?;
+        let used = settle_gas(&mut out.result, spec, limit, initial)
+            .ok_or_else(|| EVMError::Custom("invalid native gas result".into()))?;
+        let owner = out
+            .state
+            .entry(caller)
+            .or_insert_with(|| Account::from(sender));
+        owner.info.nonce = next;
+        owner.mark_touch();
+        credit(owner, price, limit - used)?;
+        let tip = if spec >= SpecId::LONDON {
+            price.saturating_sub(base)
+        } else {
+            price
+        };
+        let beneficiary = self.ctx.block.beneficiary();
+        // Reuse the post-execution account when the miner was also a party
+        // to the transfer. Never overwrite a storage write or resurrect code.
+        let miner = match out.state.entry(beneficiary) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let info = self
+                    .ctx
+                    .journaled_state
+                    .db_mut()
+                    .basic(beneficiary)?
+                    .unwrap_or_default();
+                entry.insert(Account::from(info))
+            }
+        };
+        credit(miner, tip, used)?;
+        miner.mark_touch();
+        Ok(out)
+    }
+}
+
+fn check_envelope(tx: &TxEnv) -> Result<(), &'static str> {
+    if !tx.blob_hashes.is_empty()
+        || tx.max_fee_per_blob_gas != 0
+        || !tx.authorization_list.is_empty()
+    {
+        return Err("unsupported blob or authorization fields");
+    }
+    match TransactionType::from(tx.tx_type) {
+        TransactionType::Legacy if tx.access_list.0.is_empty() && tx.gas_priority_fee.is_none() => {
+            Ok(())
+        }
+        TransactionType::Eip2930 if tx.gas_priority_fee.is_none() => Ok(()),
+        TransactionType::Eip1559 if tx.gas_priority_fee.is_some() => Ok(()),
+        _ => Err("unsupported or inconsistent transaction type"),
+    }
+}
+
+fn credit(account: &mut Account, price: u128, units: u64) -> Result<(), InvalidTransaction> {
+    // A u128 price times u64 gas fits in 192 bits.
+    let value = U256::from(price) * U256::from(units);
+    account.info.balance = account
+        .info
+        .balance
+        .checked_add(value)
+        .ok_or(InvalidTransaction::OverflowPaymentInTransaction)?;
+    Ok(())
+}
+
+fn settle_gas(
+    result: &mut ExecutionResult,
+    spec: SpecId,
+    limit: u64,
+    initial: InitialAndFloorGas,
+) -> Option<u64> {
+    let mut gas = Gas::new(limit);
+    if !gas.record_cost(initial.initial_gas) || !gas.record_cost(result.gas_used()) {
+        return None;
+    }
+    if let ExecutionResult::Success { gas_refunded, .. } = result {
+        post_execution::refund(spec, &mut gas, i64::try_from(*gas_refunded).ok()?);
+    }
+    post_execution::eip7623_check_gas_floor(&mut gas, initial);
+    match result {
+        ExecutionResult::Success {
+            gas_used,
+            gas_refunded,
+            ..
+        } => {
+            *gas_used = gas.used();
+            *gas_refunded = gas.refunded() as u64;
+        }
+        ExecutionResult::Revert { gas_used, .. } => *gas_used = gas.used(),
+        ExecutionResult::Halt { .. } => return None,
+    }
+    Some(gas.used())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use revm::{
+        context::result::{Output, SuccessReason},
+        primitives::{Bytes, B256},
+    };
+
+    fn result(used: u64, refund: u64) -> ExecutionResult {
+        ExecutionResult::Success {
+            reason: SuccessReason::Stop,
+            gas_used: used,
+            gas_refunded: refund,
+            logs: vec![],
+            output: Output::Call(Bytes::new()),
+        }
+    }
+    #[test]
+    fn legacy_half_cap_includes_intrinsic_cost() {
+        let mut r = result(5_000, 15_000);
+        assert_eq!(
+            settle_gas(
+                &mut r,
+                SpecId::BERLIN,
+                30_000,
+                InitialAndFloorGas::new(21_000, 0)
+            ),
+            Some(13_000)
+        );
+        assert_eq!(r, result(13_000, 13_000));
+    }
+    #[test]
+    fn london_fifth_cap_rounds_down() {
+        let mut r = result(9_004, 15_000);
+        assert_eq!(
+            settle_gas(
+                &mut r,
+                SpecId::LONDON,
+                31_000,
+                InitialAndFloorGas::new(21_000, 0)
+            ),
+            Some(24_004)
+        );
+        assert_eq!(r, result(24_004, 6_000));
+    }
+    #[test]
+    fn calldata_floor_cancels_refund() {
+        let mut r = result(3_000, 2_000);
+        assert_eq!(
+            settle_gas(
+                &mut r,
+                SpecId::PRAGUE,
+                30_000,
+                InitialAndFloorGas::new(21_100, 23_000)
+            ),
+            Some(23_000)
+        );
+        assert_eq!(r, result(23_000, 0));
+    }
+    #[test]
+    fn floor_applies_even_on_revert() {
+        let mut r = ExecutionResult::Revert {
+            gas_used: 4,
+            output: Bytes::new(),
+        };
+        assert_eq!(
+            settle_gas(
+                &mut r,
+                SpecId::PRAGUE,
+                22_000,
+                InitialAndFloorGas::new(21_016, 21_040)
+            ),
+            Some(21_040)
+        );
+    }
+    #[test]
+    fn excess_native_spend_cannot_wrap() {
+        let mut r = result(u64::MAX, 0);
+        assert_eq!(
+            settle_gas(
+                &mut r,
+                SpecId::CANCUN,
+                30_000,
+                InitialAndFloorGas::new(21_000, 0)
+            ),
+            None
+        );
+    }
+    #[test]
+    fn native_refund_must_fit_signed_counter() {
+        let mut r = result(1, u64::MAX);
+        assert_eq!(
+            settle_gas(
+                &mut r,
+                SpecId::CANCUN,
+                30_000,
+                InitialAndFloorGas::new(21_000, 0)
+            ),
+            None
+        );
+    }
+    #[test]
+    fn credit_overflow_does_not_mutate_balance() {
+        let mut account = Account::default();
+        account.info.balance = U256::MAX;
+        assert_eq!(
+            credit(&mut account, 1, 1),
+            Err(InvalidTransaction::OverflowPaymentInTransaction)
+        );
+        assert_eq!(account.info.balance, U256::MAX);
+    }
+    #[test]
+    fn credit_preserves_high_bits() {
+        let mut account = Account::default();
+        credit(&mut account, 1_u128 << 127, 4).unwrap();
+        assert_eq!(account.info.balance, U256::from(1) << 129);
+    }
+    #[test]
+    fn unsupported_envelopes_do_not_fall_back_to_legacy() {
+        for tx_type in [3, 4, 5, 255] {
+            assert!(check_envelope(&TxEnv {
+                tx_type,
+                ..Default::default()
+            })
+            .is_err());
+        }
+    }
+    #[test]
+    fn hidden_blob_or_priority_fields_are_rejected() {
+        let mut tx = TxEnv {
+            tx_type: 0,
+            blob_hashes: vec![B256::ZERO],
+            ..Default::default()
+        };
+        assert!(check_envelope(&tx).is_err());
+        tx.blob_hashes.clear();
+        tx.gas_priority_fee = Some(0);
+        assert!(check_envelope(&tx).is_err());
+    }
+}

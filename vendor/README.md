@@ -8,7 +8,8 @@
   versioned hashes), allocate-before-free updates for access list and blob hash
   buffers, set the transaction origin on all hardforks, warm both transaction
   participants from Berlin onward, set the effective gas price via `evm_set_gas_price`, report storage
-  writes and execution status, apply top-level call value in both native
+  writes and execution status, allow empty calls and STOP with a zero
+  execution budget, apply top-level call value in both native
   execution paths, restore failed transactions and expose final balances
   through `evm_next_balance_change`, return nested deployments and factory
   nonces through `evm_next_contract_change` and `evm_copy_deployed_code`,

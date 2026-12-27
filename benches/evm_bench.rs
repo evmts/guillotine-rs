@@ -240,6 +240,56 @@ fn main() {
         }));
     }
 
+    // Same prepaid sender, base fee, priority fee and nonzero transfer.
+    // Discard both state diffs between samples to reuse the starting nonce.
+    {
+        let owner = address!("2000000000000000000000000000000000000000");
+        let miner = address!("3000000000000000000000000000000000000000");
+        let mut funded = db.clone();
+        funded.insert_account_info(
+            owner,
+            AccountInfo {
+                balance: U256::from(1_000_000),
+                ..Default::default()
+            },
+        );
+        let make = || {
+            Context::mainnet()
+                .modify_cfg_chained(|cfg| cfg.spec = SpecId::CANCUN)
+                .modify_block_chained(|b| {
+                    b.beneficiary = miner;
+                    b.basefee = 3;
+                })
+                .with_db(funded.clone())
+        };
+        let tx = TxEnv::builder()
+            .caller(owner)
+            .kind(TxKind::Call(contract_add))
+            .gas_limit(100_000)
+            .gas_price(8)
+            .gas_priority_fee(Some(2))
+            .value(U256::from(19))
+            .build()
+            .unwrap();
+        let mut native = GuillotineMiniEvm::try_new(make()).unwrap();
+        let mut oracle = make().build_mainnet();
+        let got = native.transact_with_accounting(tx.clone()).unwrap();
+        let expected = oracle.transact(tx.clone()).unwrap();
+        assert!(got.result.is_success());
+        assert_eq!(got.result, expected.result);
+        for address in [owner, miner, contract_add] {
+            assert_eq!(got.state[&address].info, expected.state[&address].info);
+        }
+        results.push(run_bench("paid_add", iters, || {
+            native
+                .transact_with_accounting(black_box(tx.clone()))
+                .unwrap()
+        }));
+        results.push(run_bench("revm_paid_add", iters, || {
+            oracle.transact(black_box(tx.clone())).unwrap()
+        }));
+    }
+
     // Reused handle, one historical read and a 32-byte return.
     {
         let mut history = db.clone();

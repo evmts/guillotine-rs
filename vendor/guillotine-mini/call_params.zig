@@ -55,7 +55,6 @@ pub fn CallParams(config: anytype) type {
         },
 
         pub const ValidationError = error{
-            GasZeroError,
             InvalidInputSize,
             InvalidInitCodeSize,
             InvalidCreateValue,
@@ -63,12 +62,9 @@ pub fn CallParams(config: anytype) type {
         };
 
         /// Validate call parameters to ensure they meet EVM requirements.
-        /// Checks gas limits and other critical constraints.
+        /// Empty calls and STOP require no execution gas. Charge each
+        /// operation in its handler, even when the initial budget is zero.
         pub fn validate(self: @This()) ValidationError!void {
-            // BUG: we should be checking if gas checks are disabled or not
-            // Gas must be non-zero to execute any operation
-            if (self.getGas() == 0) return ValidationError.GasZeroError;
-
             // EIP-3860: Limit init code size to 49152 bytes (2 * max contract size)
             const MAX_INITCODE_SIZE = 49152;
             const MAX_INPUT_SIZE = 1024 * 1024 * 4; // 4MB practical limit for input data
@@ -270,4 +266,3 @@ pub fn CallParams(config: anytype) type {
         }
     };
 }
-

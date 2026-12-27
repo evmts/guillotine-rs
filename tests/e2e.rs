@@ -2404,3 +2404,321 @@ mod creation_transaction {
         assert!(retry.state[&OWNER.create(1)].is_created());
     }
 }
+
+mod transaction_accounting {
+    use super::*;
+    use revm::{
+        context::result::{ExecutionResult, ResultAndState},
+        database_interface::DatabaseCommit,
+        primitives::U256,
+        ExecuteEvm, MainBuilder,
+    };
+    const OWNER: Address = address!("7811223344556677889900112233445566778899");
+    const MINER: Address = address!("7777777777777777777777777777777777777777");
+
+    fn database(code: &[u8]) -> InMemoryDB {
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(
+            OWNER,
+            AccountInfo {
+                balance: U256::from(10_000_000),
+                nonce: 3,
+                ..Default::default()
+            },
+        );
+        db.insert_account_info(
+            CONTRACT,
+            AccountInfo {
+                balance: U256::from(21),
+                ..Default::default()
+            }
+            .with_code(Bytecode::new_legacy(Bytes::copy_from_slice(code))),
+        );
+        db
+    }
+    fn call() -> TxEnv {
+        TxEnv::builder()
+            .caller(OWNER)
+            .kind(TxKind::Call(CONTRACT))
+            .gas_limit(100_000)
+            .gas_price(11)
+            .nonce(3)
+            .value(U256::from(44))
+            .build()
+            .unwrap()
+    }
+    fn compare(db: InMemoryDB, tx: TxEnv, spec: SpecId, miner: Address) -> ResultAndState {
+        let make = || {
+            Context::mainnet()
+                .modify_cfg_chained(|cfg| cfg.spec = spec)
+                .modify_block_chained(|b| {
+                    b.basefee = if spec >= SpecId::LONDON { 7 } else { 0 };
+                    b.beneficiary = miner;
+                })
+                .with_db(db.clone())
+        };
+        let expected = make().build_mainnet().transact(tx.clone()).unwrap();
+        let actual = GuillotineMiniEvm::try_new(make())
+            .unwrap()
+            .transact_with_accounting(tx)
+            .unwrap();
+        assert_eq!(actual.result, expected.result);
+        for addr in [OWNER, miner, CONTRACT, OWNER.create(3)] {
+            let snapshot = |r: &ResultAndState| {
+                r.state.get(&addr).filter(|a| a.is_touched()).map(|a| {
+                    (
+                        a.info.nonce,
+                        a.info.balance,
+                        a.info.code_hash,
+                        a.is_created(),
+                        a.is_selfdestructed(),
+                    )
+                })
+            };
+            assert_eq!(snapshot(&actual), snapshot(&expected), "{addr}");
+        }
+        actual
+    }
+
+    #[test]
+    fn sent_value_and_tip_match_legacy_forks() {
+        for fork in [SpecId::BERLIN, SpecId::LONDON, SpecId::CANCUN] {
+            compare(database(&[0]), call(), fork, MINER);
+        }
+    }
+    #[test]
+    fn dynamic_fee_caps_payment_and_exposes_prepaid_sender() {
+        let mut tx = call();
+        tx.tx_type = 2;
+        tx.gas_priority_fee = Some(2);
+        // Return BALANCE(CALLER), GASPRICE, and remaining GAS.
+        compare(
+            database(&[
+                0x33, 0x31, 0x5f, 0x52, 0x3a, 0x60, 32, 0x52, 0x5a, 0x60, 64, 0x52, 0x60, 96, 0x5f,
+                0xf3,
+            ]),
+            tx,
+            SpecId::CANCUN,
+            MINER,
+        );
+    }
+    #[test]
+    fn beneficiary_may_be_sender_or_destination() {
+        for miner in [OWNER, CONTRACT] {
+            compare(database(&[0]), call(), SpecId::CANCUN, miner);
+        }
+    }
+    #[test]
+    fn revert_pays_for_gas_but_returns_value() {
+        let got = compare(
+            database(&[0x60, 7, 0x5f, 0x55, 0x5f, 0x5f, 0xfd]),
+            call(),
+            SpecId::CANCUN,
+            MINER,
+        );
+        assert!(matches!(got.result, ExecutionResult::Revert { .. }));
+        assert!(got
+            .state
+            .get(&CONTRACT)
+            .is_none_or(|a| a.storage.is_empty()));
+    }
+    #[test]
+    fn init_code_pays_intrinsic_and_preserves_created_address() {
+        let mut tx = call();
+        tx.kind = TxKind::Create;
+        tx.data = Bytes::from_static(&[0x60, 1, 0x5f, 0xf3]);
+        compare(database(&[]), tx, SpecId::CANCUN, MINER);
+    }
+    #[test]
+    fn reverted_creation_pays_gas_and_consumes_nonce() {
+        let mut tx = call();
+        tx.kind = TxKind::Create;
+        tx.data = Bytes::from_static(&[0x5f, 0x5f, 0xfd]);
+        compare(database(&[]), tx, SpecId::CANCUN, MINER);
+    }
+    #[test]
+    fn calldata_floor_varies_by_fork() {
+        let mut tx = call();
+        tx.data = Bytes::from(vec![1; 101]);
+        for spec in [SpecId::CANCUN, SpecId::PRAGUE] {
+            compare(database(&[0]), tx.clone(), spec, MINER);
+        }
+    }
+    #[test]
+    fn clearing_storage_caps_refund_across_london() {
+        for spec in [SpecId::BERLIN, SpecId::LONDON] {
+            let mut db = database(&[0x60, 0, 0x60, 0, 0x55, 0]);
+            db.insert_account_storage(CONTRACT, U256::ZERO, U256::from(99))
+                .unwrap();
+            let got = compare(db, call(), spec, MINER);
+            assert_eq!(
+                got.state[&CONTRACT].storage[&U256::ZERO].present_value,
+                U256::ZERO
+            );
+        }
+    }
+    #[test]
+    fn committed_nonce_cannot_be_spent_twice() {
+        let mut evm = GuillotineMiniEvm::new(Context::mainnet().with_db(database(&[0])));
+        let first = evm.transact_with_accounting(call()).unwrap();
+        assert_eq!(first, evm.transact_with_accounting(call()).unwrap());
+        evm.ctx.journaled_state.database.commit(first.state);
+        assert!(evm.transact_with_accounting(call()).is_err());
+        let mut tx = call();
+        tx.nonce += 1;
+        assert_eq!(
+            evm.transact_with_accounting(tx).unwrap().state[&OWNER]
+                .info
+                .nonce,
+            5
+        );
+    }
+    #[test]
+    fn access_list_price_and_warm_storage_match_berlin() {
+        use revm::context_interface::transaction::{AccessList, AccessListItem};
+        let mut tx = call();
+        tx.tx_type = 1;
+        tx.access_list = AccessList(vec![AccessListItem {
+            address: CONTRACT,
+            storage_keys: vec![Default::default()],
+        }]);
+        compare(database(&[0x60, 0, 0x54, 0]), tx, SpecId::BERLIN, MINER);
+    }
+
+    #[test]
+    fn selfdestruct_returning_exact_prepayment_is_kept() {
+        // After the call, the target sends back exactly the gas prepayment.
+        let mut db = database(&[0x33, 0xff]);
+        db.insert_account_info(
+            CONTRACT,
+            AccountInfo {
+                balance: U256::from(1_100_000 - 44),
+                ..Default::default()
+            }
+            .with_code(Bytecode::new_legacy(Bytes::from_static(&[0x33, 0xff]))),
+        );
+        compare(db, call(), SpecId::CANCUN, MINER);
+    }
+
+    #[test]
+    fn validation_errors_do_not_replace_the_context_or_charge_fees() {
+        use revm::context::result::{EVMError, InvalidTransaction};
+        let mut evm = GuillotineMiniEvm::new(Context::mainnet().with_db(database(&[0])));
+        let original = evm.ctx.tx.clone();
+        let mut tx = call();
+        tx.gas_limit = 20_999;
+        assert!(matches!(
+            evm.transact_with_accounting(tx),
+            Err(EVMError::Transaction(
+                InvalidTransaction::CallGasCostMoreThanGasLimit { .. }
+            ))
+        ));
+        let mut tx = call();
+        tx.tx_type = 2;
+        tx.gas_priority_fee = Some(12);
+        assert!(matches!(
+            evm.transact_with_accounting(tx),
+            Err(EVMError::Transaction(
+                InvalidTransaction::PriorityFeeGreaterThanMaxFee
+            ))
+        ));
+        let mut tx = call();
+        tx.gas_price = 101;
+        assert!(matches!(
+            evm.transact_with_accounting(tx),
+            Err(EVMError::Transaction(
+                InvalidTransaction::LackOfFundForMaxFee { .. }
+            ))
+        ));
+        assert_eq!(evm.ctx.tx, original);
+        let mut tx = call();
+        tx.gas_limit = 21_000;
+        let got = evm.transact_with_accounting(tx).unwrap();
+        assert_eq!(got.result.gas_used(), 21_000);
+        assert_eq!(
+            got.state[&OWNER].info.balance,
+            U256::from(10_000_000 - 44 - 231_000)
+        );
+        assert_eq!(evm.ctx.tx, original);
+    }
+
+    #[test]
+    fn disabled_nonce_check_consumes_database_nonce_and_checks_overflow() {
+        use revm::context::result::{EVMError, InvalidTransaction};
+        let mut evm = GuillotineMiniEvm::new(
+            Context::mainnet()
+                .modify_cfg_chained(|cfg| cfg.disable_nonce_check = true)
+                .with_db(database(&[0])),
+        );
+        let mut tx = call();
+        tx.nonce = 0;
+        assert_eq!(
+            evm.transact_with_accounting(tx.clone()).unwrap().state[&OWNER]
+                .info
+                .nonce,
+            4
+        );
+        evm.ctx.journaled_state.database.insert_account_info(
+            OWNER,
+            AccountInfo {
+                nonce: u64::MAX,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            evm.transact_with_accounting(tx),
+            Err(EVMError::Transaction(
+                InvalidTransaction::NonceOverflowInTransaction
+            ))
+        ));
+    }
+
+    #[test]
+    fn out_of_gas_spends_full_limit_and_rolls_back_the_transfer() {
+        let mut tx = call();
+        tx.gas_limit = 21_002;
+        let got = GuillotineMiniEvm::new(Context::mainnet().with_db(database(&[0x60, 1])))
+            .transact_with_accounting(tx)
+            .unwrap();
+        assert!(!got.result.is_success());
+        assert_eq!(got.result.gas_used(), 21002);
+        assert_eq!(
+            got.state[&OWNER].info.balance,
+            U256::from(10_000_000 - 21002 * 11)
+        );
+        assert!(!got.state.contains_key(&CONTRACT));
+    }
+    #[test]
+    fn exact_intrinsic_budget_permits_empty_code_and_stop() {
+        for code in [&[][..], &[0][..]] {
+            let mut tx = call();
+            tx.gas_limit = 21_000;
+            compare(database(code), tx, SpecId::CANCUN, MINER);
+        }
+    }
+
+    #[test]
+    fn sender_calling_itself_still_spends_fees() {
+        let mut tx = call();
+        tx.kind = TxKind::Call(OWNER);
+        compare(database(&[]), tx, SpecId::CANCUN, MINER);
+    }
+}
+
+#[test]
+fn oversized_block_number_is_rejected_before_call() {
+    let mut evm = GuillotineMiniEvm::new(Context::mainnet());
+    evm.ctx.block.number = revm::primitives::U256::MAX;
+    assert!(evm.transact(TxEnv::default()).is_err());
+}
+#[test]
+fn oversized_block_timestamp_is_rejected_before_creation() {
+    let mut evm = GuillotineMiniEvm::new(Context::mainnet());
+    evm.ctx.block.timestamp =
+        revm::primitives::U256::from(u64::MAX) + revm::primitives::U256::from(1);
+    let tx = TxEnv::builder().kind(TxKind::Create).build().unwrap();
+    assert!(evm.transact(tx).is_err());
+    evm.ctx.block.timestamp = revm::primitives::U256::from(u64::MAX);
+    evm.ctx.block.number = revm::primitives::U256::from(u64::MAX);
+    assert!(evm.transact(TxEnv::default()).unwrap().result.is_success());
+}
