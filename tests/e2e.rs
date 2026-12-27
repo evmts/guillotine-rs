@@ -2722,3 +2722,45 @@ fn oversized_block_timestamp_is_rejected_before_creation() {
     evm.ctx.block.number = revm::primitives::U256::from(u64::MAX);
     assert!(evm.transact(TxEnv::default()).unwrap().result.is_success());
 }
+
+/// Run independent handles concurrently and vary allocation sizes between
+/// transactions. Each handle must retain only its current input and output.
+#[test]
+fn independent_handles_reuse_and_release_buffers_across_threads() {
+    let start = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let mut jobs = Vec::new();
+    for marker in 1..=4_u8 {
+        let start = start.clone();
+        jobs.push(std::thread::spawn(move || {
+            start.wait();
+            let mut db = InMemoryDB::default();
+            // CALLDATACOPY(0, 0, size), RETURN(0, size).
+            let code = Bytes::from_static(&[0x36, 0x5f, 0x5f, 0x37, 0x36, 0x5f, 0xf3]);
+            db.insert_account_info(
+                CONTRACT,
+                AccountInfo::default().with_code(Bytecode::new_legacy(code)),
+            );
+            let mut evm = GuillotineMiniEvm::new(Context::mainnet().with_db(db));
+            let request = |byte, len| {
+                TxEnv::builder()
+                    .kind(TxKind::Call(CONTRACT))
+                    .gas_limit(1_000_000)
+                    .data(Bytes::from(vec![byte; len]))
+                    .build()
+                    .unwrap()
+            };
+            assert!(evm.transact(request(0, 256)).unwrap().result.is_success());
+
+            for len in [1, 4097, 0, 32, 16384, 31, 0, 1] {
+                let tx = request(marker, len);
+                let expected = tx.data.clone();
+                let result = evm.transact(tx).unwrap().result;
+                assert!(result.is_success());
+                assert_eq!(result.output(), Some(&expected));
+            }
+        }));
+    }
+    for job in jobs {
+        job.join().unwrap();
+    }
+}

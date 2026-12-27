@@ -35,6 +35,9 @@
   gas-addition arithmetic in system/memory/context opcode handlers so oversized
   `u256` offsets return `OutOfGas` instead of panicking under `ReleaseSafe`. The
   in-place initialization follows the maintained upstream implementation.
+  Optimized native builds allocate the handle, buffers and transaction
+  arena with the linked libc allocator. Debug and freestanding builds
+  retain the Zig debug allocator.
   The adapter enables CLZ from Osaka, selects legacy CALL, SLOAD and EXP
   costs by fork, and accounts for the Istanbul and Berlin storage refunds.
   CALLCODE checks the executing balance without moving funds. The runtime

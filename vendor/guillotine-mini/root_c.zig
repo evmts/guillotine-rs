@@ -80,9 +80,10 @@ const primitives = @import("primitives");
 const Address = primitives.Address.Address;
 const ZERO_ADDRESS = primitives.ZERO_ADDRESS;
 
-// Global allocator for C interface
-var gpa = std.heap.DebugAllocator(.{}){};
-var allocator = gpa.allocator();
+// Native builds link libc. Use its thread-safe allocator for the handle,
+// buffers and transaction arena. Keep allocation diagnostics in Debug.
+var debug_allocator = std.heap.DebugAllocator(.{}){};
+const allocator = if (builtin.mode == .debug or !builtin.link_libc) debug_allocator.allocator() else std.heap.c_allocator;
 
 // Opaque handle for EVM instance
 const EvmHandle = opaque {};

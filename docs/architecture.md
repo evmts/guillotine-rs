@@ -42,6 +42,7 @@
 The native boundary consists of 28 `extern "C"` functions declared in [`src/guillotine_mini/ffi.rs`](../src/guillotine_mini/ffi.rs) and exported from [`vendor/guillotine-mini/root_c.zig`](../vendor/guillotine-mini/root_c.zig).
 
 - **Opaque Handle Ownership:** `evm_create` heap-allocates a Zig `ExecutionContext` and an in-place initialized `Evm` instance, returning `*mut EvmHandle` (or `null` on unsupported hardfork, invalid log level `>= 5`, or OOM). `GuillotineMiniEvm<CTX>` owns this pointer exclusively and frees all native allocations in `Drop` via `evm_destroy`.
+- **Allocation:** The Cargo build links libc and compiles Zig in ReleaseSafe mode. The native handle, its input buffers and the arena use the same thread-safe libc allocator. Debug builds and targets without libc retain Zig diagnostic allocation. Reset still destroys the arena, and each buffer is released by the allocator that created it.
 - **Concurrency Safety:** `GuillotineMiniEvm` implements `Send` and `Sync` when `CTX` does; every mutating FFI entry point is gated behind `&mut self` on both transaction methods, guaranteeing single-threaded exclusive access to `handle` during execution.
 - **Primitive Marshaling (`src/guillotine_mini/types.rs`):**
   - `Address` <-> `[u8; 20]` (raw 20-byte slice)
