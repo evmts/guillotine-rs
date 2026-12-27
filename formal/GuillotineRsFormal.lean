@@ -989,7 +989,10 @@ theorem padded_index_matches_absolute (size offset i : Nat) :
 
 theorem past_end_always_padded (size offset i : Nat) (h : size ≤ offset) :
     paddedIndex size offset i = none := by
-  rw [padded_index_matches_absolute, if_neg (by omega)]
+  rw [padded_index_matches_absolute]
+  split
+  · omega
+  · rfl
 
 theorem padded_index_in_bounds (size offset i index : Nat)
     (h : paddedIndex size offset i = some index) :
