@@ -151,8 +151,9 @@ where
     /// The result includes changed balances, storage, nested deployments
     /// and the nonces spent by contract factories. The caller chooses whether
     /// to commit the changes to its database. Outer call stack errors, bad
-    /// jumps, invalid opcodes and gas exhaustion (basic, memory expansion or
-    /// SSTORE sentry) return [ExecutionResult::Halt]. Other native
+    /// jumps, invalid opcodes, out-of-range return data and gas exhaustion
+    /// (basic, memory expansion, SSTORE sentry or invalid RETURNDATACOPY
+    /// operand) return [ExecutionResult::Halt]. Other native
     /// failures with a result still use [ExecutionResult::Revert].
     ///
     /// # Errors
@@ -551,6 +552,8 @@ where
                 7 => Some(HaltReason::OutOfGas(OutOfGasError::Basic)),
                 8 => Some(HaltReason::OutOfGas(OutOfGasError::Memory)),
                 9 => Some(HaltReason::OutOfGas(OutOfGasError::ReentrancySentry)),
+                10 => Some(HaltReason::OutOfOffset),
+                11 => Some(HaltReason::OutOfGas(OutOfGasError::InvalidOperand)),
                 _ => return Err(EvmAdapterError::Ffi("evm_halt_reason")),
             };
             if let Some(reason) = halt {

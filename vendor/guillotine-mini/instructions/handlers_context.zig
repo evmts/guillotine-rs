@@ -272,23 +272,29 @@ pub fn Handlers(FrameType: type) type {
             const offset = try frame.popStack();
             const length = try frame.popStack();
 
-            const dest_off = std.math.cast(u32, dest_offset) orelse return error.OutOfBounds;
-            const src_off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
-            const len = std.math.cast(u32, length) orelse return error.OutOfBounds;
-
-            // Check bounds with overflow-safety
-            const rd_len: usize = frame.return_data.len;
-            const src_usize: usize = @intCast(src_off);
-            const len_usize: usize = @intCast(len);
-            if (src_usize > rd_len or len_usize > rd_len - src_usize) {
-                return error.OutOfBounds;
+            // REVM checks the source before charging for the copy. Even an
+            // empty range must start at or before the end of the return data.
+            const len_usize = std.math.cast(usize, length) orelse return error.InvalidOperandOutOfGas;
+            const src_usize = std.math.cast(usize, offset) orelse return error.ReturnDataOutOfOffset;
+            const available = frame.return_data.len;
+            if (src_usize > available or len_usize > available - src_usize) {
+                return error.ReturnDataOutOfOffset;
             }
 
-            const end_bytes_ret: u64 = @as(u64, dest_off) + @as(u64, len);
-            const mem_cost6 = frame.memoryExpansionCost(end_bytes_ret);
-            const copy_cost = copyGasCost(len);
+            const copy_cost = GasConstants.CopyGas * wordCount(len_usize);
             try frame.consumeGas(GasConstants.GasFastestStep +| copy_cost);
-            try frame.consumeMemoryGas(mem_cost6);
+            if (len_usize == 0) {
+                frame.pc += 1;
+                return;
+            }
+
+            // Distinguish a non-indexable operand from an index which
+            // cannot fit in the native frame's memory budget.
+            const dest = std.math.cast(usize, dest_offset) orelse return error.InvalidOperandOutOfGas;
+            const end_bytes_ret = @as(u64, dest) +| len_usize;
+            try frame.consumeMemoryGas(frame.memoryExpansionCost(end_bytes_ret));
+            const dest_off = std.math.cast(u32, dest) orelse return error.MemoryOutOfGas;
+            const len = std.math.cast(u32, len_usize) orelse return error.MemoryOutOfGas;
 
             // Update memory size after charging for expansion
             const aligned_ret = wordAlignedSize(end_bytes_ret);
@@ -297,7 +303,7 @@ pub fn Handlers(FrameType: type) type {
             // Copy return data to memory
             var i: u32 = 0;
             while (i < len) : (i += 1) {
-                const src_idx = @as(usize, @intCast(src_off)) + @as(usize, @intCast(i));
+                const src_idx = src_usize + i;
                 const byte = frame.return_data[src_idx];
                 const dst_idx = try add_u32(dest_off, i);
                 try frame.writeMemory(dst_idx, byte);

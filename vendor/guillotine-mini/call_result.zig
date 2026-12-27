@@ -17,6 +17,8 @@ pub fn CallResult(config: anytype) type {
             basic_out_of_gas = 7,
             memory_out_of_gas = 8,
             sstore_sentry_out_of_gas = 9,
+            return_data_out_of_offset = 10,
+            invalid_operand_out_of_gas = 11,
 
             // REVM 30 charges the table cost before testing activation. Only
             // handlers that rejected this fork reach here. Dynamic charges do

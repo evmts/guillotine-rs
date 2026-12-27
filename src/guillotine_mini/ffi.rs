@@ -417,6 +417,61 @@ mod tests {
     }
 
     #[test]
+    fn copy_halt_empty_buffer() {
+        assert_halt_tag(&[0x60, 1, 0x5f, 0x5f, 0x3e], 10);
+    }
+
+    #[test]
+    fn copy_halt_empty_past_end() {
+        assert_halt_tag(&[0x5f, 0x60, 1, 0x5f, 0x3e], 10);
+    }
+
+    #[test]
+    fn copy_halt_wide_source() {
+        assert_halt_tag(&[0x5f, 0x5f, 0x19, 0x5f, 0x3e], 10);
+    }
+
+    #[test]
+    fn copy_halt_wide_length() {
+        assert_halt_tag(&[0x5f, 0x19, 0x5f, 0x5f, 0x3e], 11);
+    }
+
+    #[test]
+    fn copy_halt_length_first() {
+        assert_halt_tag(&[0x5f, 0x19, 0x5f, 0x19, 0x5f, 0x3e], 11);
+    }
+
+    #[test]
+    fn copy_halt_source_before_destination() {
+        assert_halt_tag(&[0x60, 1, 0x5f, 0x5f, 0x19, 0x3e], 10);
+    }
+
+    #[test]
+    fn copy_halt_after_store() {
+        assert_halt_tag(&[0x60, 1, 0x5f, 0x55, 0x60, 1, 0x5f, 0x5f, 0x3e], 10);
+    }
+
+    #[test]
+    fn copy_halt_after_log() {
+        assert_halt_tag(&[0x5f, 0x5f, 0xa0, 0x60, 1, 0x5f, 0x5f, 0x3e], 10);
+    }
+
+    #[test]
+    fn copy_halt_short_stack() {
+        assert_halt_tag(&[0x5f, 0x5f, 0x3e], 3);
+    }
+
+    #[test]
+    fn copy_halt_bounds_before_gas() {
+        assert_halt_budget(&[0x60, 1, 0x5f, 0x5f, 0x3e], 7, 10);
+    }
+
+    #[test]
+    fn copy_halt_empty_below_base_cost() {
+        assert_halt_budget(&[0x5f, 0x5f, 0x5f, 0x3e], 8, 7);
+    }
+
+    #[test]
     fn halt_clz_charge_precedes_activation_check() {
         assert_halt_budget(&[0x1e], 4, 7);
         assert_halt_budget(&[0x1e], 5, 6);

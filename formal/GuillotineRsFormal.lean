@@ -1156,4 +1156,39 @@ theorem sentry_after_prefix (budget spent cost : Nat) (h : spent ≤ budget) :
   · omega
   · split <;> omega
 
+/-- RETURNDATACOPY after activation and stack checks. The return buffer
+    length fits a machine word. A zero tag admits the memory phase. -/
+def returnCopyTag (maxIndex size src len dest budget cost : Nat) : Nat :=
+  if maxIndex < len then 11
+  else if size < src ∨ size - src < len then 10
+  else if budget < cost then 7
+  else if len = 0 then 0
+  else if maxIndex < dest then 11
+  else 0
+
+theorem return_copy_bounds (maxIndex size src len dest budget cost : Nat) :
+    returnCopyTag maxIndex size src len dest budget cost = 10 ↔
+      len ≤ maxIndex ∧ size < src + len := by
+  unfold returnCopyTag
+  repeat' first | split | omega
+
+theorem return_copy_empty (maxIndex size src dest budget : Nat) :
+    returnCopyTag maxIndex size src 0 dest budget 3 =
+      if size < src then 10 else if budget < 3 then 7 else 0 := by
+  unfold returnCopyTag
+  simp
+
+theorem return_copy_admitted (maxIndex size src len dest budget cost : Nat) (fits : size ≤ maxIndex) :
+    returnCopyTag maxIndex size src len dest budget cost = 0 ↔
+      src + len ≤ size ∧ cost ≤ budget ∧ (len = 0 ∨ dest ≤ maxIndex) := by
+  unfold returnCopyTag
+  repeat' first | split | omega
+
+theorem return_copy_each_read (maxIndex size src len dest budget cost i : Nat)
+    (fits : size ≤ maxIndex)
+    (ok : returnCopyTag maxIndex size src len dest budget cost = 0) (inside : i < len) :
+    src + i < size ∧ src + i ≤ maxIndex := by
+  have h := (return_copy_admitted maxIndex size src len dest budget cost fits).mp ok
+  omega
+
 end GuillotineRsFormal

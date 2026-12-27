@@ -138,7 +138,11 @@ a budget below the REVM instruction table cost yields basic out of gas
 before the activation check. For ordinary gas exhaustion the result is
 `OutOfGas(Basic)`, `OutOfGas(Memory)` on an unaffordable memory expansion,
 or `OutOfGas(ReentrancySentry)` for SSTORE with at most 2,300 gas left
-from Istanbul onward. With accounting, a halt consumes the full limit.
+from Istanbul onward. RETURNDATACOPY reports `OutOfOffset` for a source
+range outside the last result and `OutOfGas(InvalidOperand)` for an
+unrepresentable length or required destination index. A zero-byte copy
+still validates its source and charges three gas. It skips the destination
+and leaves memory unchanged. With accounting, a halt consumes the full limit.
 Commit the nonce and fee changes just as
 for a revert. An explicit REVERT keeps its data and any remaining gas.
 
@@ -218,7 +222,7 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 103 theorems across 2 modules, including charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 107 theorems across 2 modules, including return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |

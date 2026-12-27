@@ -254,7 +254,12 @@ fn main() {
         let inactive = address!("1000000000000000000000000000000000000005");
         let load = address!("1000000000000000000000000000000000000006");
         let store = address!("1000000000000000000000000000000000000007");
-        for (address, code) in [(load, &[0x5f, 0x51][..]), (store, &[0x5f, 0x5f, 0x55][..])] {
+        let bad_copy = address!("1000000000000000000000000000000000000008");
+        for (address, code) in [
+            (load, &[0x5f, 0x51][..]),
+            (store, &[0x5f, 0x5f, 0x55][..]),
+            (bad_copy, &[0x60, 1, 0x5f, 0x5f, 0x3e][..]),
+        ] {
             funded.insert_account_info(
                 address,
                 AccountInfo::default()
@@ -311,6 +316,12 @@ fn main() {
             (load, 21_004, "paid_basic_oog", "revm_paid_basic_oog"),
             (load, 21_007, "paid_memory_oog", "revm_paid_memory_oog"),
             (store, 23_304, "paid_sentry_oog", "revm_paid_sentry_oog"),
+            (
+                bad_copy,
+                tx.gas_limit,
+                "paid_bad_copy",
+                "revm_paid_bad_copy",
+            ),
         ] {
             let halt = TxEnv {
                 gas_limit,

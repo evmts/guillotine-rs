@@ -2518,6 +2518,179 @@ mod transaction_accounting {
             assert_eq!(got.state[&OWNER].info.nonce, 4);
         }
 
+        mod returndata_copy {
+            use super::*;
+            use revm::context::result::OutOfGasError::{Basic, InvalidOperand, Memory};
+
+            // Leave the single byte AB in the return buffer via STATICCALL to identity.
+            fn returned(suffix: &[u8]) -> Vec<u8> {
+                let mut code = vec![
+                    0x60, 0xab, 0x5f, 0x53, 0x5f, 0x5f, 0x60, 1, 0x5f, 0x60, 4, 0x5a, 0xfa, 0x50,
+                ];
+                code.extend_from_slice(suffix);
+                code
+            }
+
+            #[test]
+            fn source_and_destination_boundaries_match_revm() {
+                // Compare both empty and non-empty buffers, including the
+                // distinction between representable and overflowing operands.
+                let wide = U256::from(u64::MAX);
+                let words = [
+                    U256::ZERO,
+                    U256::from(1),
+                    U256::from(2),
+                    wide,
+                    wide + U256::from(1),
+                    U256::MAX,
+                ];
+                for full in [false, true] {
+                    for length in words {
+                        for source in words {
+                            for dest in words {
+                                let mut code = if full { returned(&[]) } else { Vec::new() };
+                                for operand in [length, source, dest] {
+                                    code.push(0x7f);
+                                    code.extend_from_slice(&operand.to_be_bytes::<32>());
+                                }
+                                // Return MSIZE so even a zero-cost expansion is visible.
+                                code.extend_from_slice(&[
+                                    0x3e, 0x59, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3,
+                                ]);
+                                compare(database(&code), call(), SpecId::CANCUN, MINER);
+                            }
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn missing_return_byte() {
+                halt(&[0x60, 1, 0x5f, 0x5f, 0x3e], HaltReason::OutOfOffset);
+            }
+
+            #[test]
+            fn zero_length_past_end() {
+                halt(&[0x5f, 0x60, 1, 0x5f, 0x3e], HaltReason::OutOfOffset);
+            }
+
+            #[test]
+            fn huge_source_is_not_truncated() {
+                halt(&[0x5f, 0x5f, 0x19, 0x5f, 0x3e], HaltReason::OutOfOffset);
+            }
+
+            #[test]
+            fn length_overflow_precedes_bounds() {
+                exhausted(&[0x5f, 0x19, 0x5f, 0x19, 0x5f, 0x3e], 500, InvalidOperand);
+            }
+
+            #[test]
+            fn machine_word_length_checks_source() {
+                let mut code = vec![0x67];
+                code.extend_from_slice(&u64::MAX.to_be_bytes());
+                code.extend_from_slice(&[0x5f, 0x5f, 0x3e]);
+                halt(&code, HaltReason::OutOfOffset);
+            }
+
+            #[test]
+            fn bounds_precede_copy_charge() {
+                let mut tx = call();
+                tx.gas_limit = 21_007;
+                let got = compare(
+                    database(&[0x60, 1, 0x5f, 0x5f, 0x3e]),
+                    tx,
+                    SpecId::CANCUN,
+                    MINER,
+                );
+                assert!(matches!(
+                    got.result,
+                    ExecutionResult::Halt {
+                        reason: HaltReason::OutOfOffset,
+                        ..
+                    }
+                ));
+            }
+
+            #[test]
+            fn bad_source_precedes_bad_destination() {
+                halt(&[0x60, 1, 0x5f, 0x5f, 0x19, 0x3e], HaltReason::OutOfOffset);
+            }
+
+            #[test]
+            fn missing_byte_discards_prior_store() {
+                halt(
+                    &[0x60, 1, 0x5f, 0x55, 0x60, 1, 0x5f, 0x5f, 0x3e],
+                    HaltReason::OutOfOffset,
+                );
+            }
+
+            #[test]
+            fn zero_length_still_costs_three() {
+                exhausted(&[0x5f, 0x5f, 0x5f, 0x3e], 8, Basic);
+            }
+
+            #[test]
+            fn zero_length_ignores_unrepresentable_destination() {
+                let got = compare(
+                    database(&[0x5f, 0x5f, 0x5f, 0x19, 0x3e, 0]),
+                    call(),
+                    SpecId::CANCUN,
+                    MINER,
+                );
+                assert!(got.result.is_success());
+            }
+
+            #[test]
+            fn zero_length_leaves_memory_empty() {
+                let code = [
+                    0x5f, 0x5f, 0x61, 1, 0, 0x3e, 0x59, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3,
+                ];
+                let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                assert_eq!(got.result.output().unwrap().as_ref(), &[0; 32]);
+            }
+
+            #[test]
+            fn exact_last_byte() {
+                let code = returned(&[0x60, 1, 0x5f, 0x60, 32, 0x3e, 0x60, 1, 0x60, 32, 0xf3]);
+                let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                assert_eq!(got.result.output().unwrap().as_ref(), &[0xab]);
+            }
+
+            #[test]
+            fn empty_at_end() {
+                let code = returned(&[0x5f, 0x60, 1, 0x5f, 0x19, 0x3e, 0]);
+                assert!(compare(database(&code), call(), SpecId::CANCUN, MINER)
+                    .result
+                    .is_success());
+            }
+
+            #[test]
+            fn crossing_end_of_actual_result() {
+                halt(
+                    &returned(&[0x60, 2, 0x5f, 0x5f, 0x3e]),
+                    HaltReason::OutOfOffset,
+                );
+            }
+
+            #[test]
+            fn nonempty_destination_exceeds_machine_word() {
+                exhausted(
+                    &returned(&[0x60, 1, 0x5f, 0x5f, 0x19, 0x3e]),
+                    5000,
+                    InvalidOperand,
+                );
+            }
+
+            #[test]
+            fn large_machine_word_destination_exhausts_memory() {
+                exhausted(
+                    &returned(&[0x60, 1, 0x5f, 0x64, 1, 0, 0, 0, 0, 0x3e]),
+                    5000,
+                    Memory,
+                );
+            }
+        }
+
         mod exhaustion {
             use super::exhausted;
             use revm::context::result::OutOfGasError::{Basic, Memory, ReentrancySentry};

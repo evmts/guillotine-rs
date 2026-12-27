@@ -808,6 +808,8 @@ pub fn Evm(comptime config: EvmConfig) type {
                     error.OutOfGas => .basic_out_of_gas,
                     error.MemoryOutOfGas => .memory_out_of_gas,
                     error.SstoreSentryOutOfGas => .sstore_sentry_out_of_gas,
+                    error.ReturnDataOutOfOffset => .return_data_out_of_offset,
+                    error.InvalidOperandOutOfGas => .invalid_operand_out_of_gas,
                     error.OpcodeNotFound => .opcode_not_found,
                     error.InvalidOpcode => CallResult.Halt.invalidOpcode(op, fault.gas_remaining),
                     error.InvalidJump => .invalid_jump,

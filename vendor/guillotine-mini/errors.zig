@@ -4,6 +4,8 @@ pub const CallError = error{
     OutOfGas,
     MemoryOutOfGas,
     SstoreSentryOutOfGas,
+    ReturnDataOutOfOffset,
+    InvalidOperandOutOfGas,
     StackUnderflow,
     StackOverflow,
     ContractNotFound,
