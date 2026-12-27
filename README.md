@@ -110,8 +110,13 @@ limit and the Shanghai init code limit. Successful deployments return
 `Output::Create` with the runtime and address. Commit the returned state
 to retain constructor storage, balances, code and the spent sender nonce.
 A constructor revert keeps the nonce and discards the transfer and child
-writes. Native execution failures, including collisions and failed deposits,
-currently use the same revert variant. See the [deployment tests](tests/e2e.rs).
+writes. A collision returns `CreateCollision`. After a successful constructor,
+the adapter checks the reserved 0xef prefix from London, then the 24,576-byte
+size limit from Spurious Dragon, then the deposit cost of 200 gas per byte.
+Failing those checks returns `CreateContractStartingWithEF`,
+`CreateContractSizeLimit` or, from Homestead, `OutOfGas(Basic)`. On Frontier,
+an unpaid deposit leaves the new account with empty code.
+See the [deployment tests](tests/e2e.rs).
 
 ### Transaction fees and sender nonces
 
@@ -131,7 +136,7 @@ priority fee, versioned hashes and a blob fee cap. The sender must cover
 both fee caps and the value transfer. The block blob price applies even
 when execution reverts. Only execution gas earns a beneficiary tip.
 
-For outer calls, both methods return `ExecutionResult::Halt` for stack
+For outer calls and constructors, both methods return `ExecutionResult::Halt` for stack
 errors, invalid jump destinations, INVALID (0xfe), unknown instructions
 and instructions disabled on the selected fork. For a disabled instruction,
 a budget below the REVM instruction table cost yields basic out of gas
@@ -222,12 +227,12 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 107 theorems across 2 modules, including return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 111 theorems across 2 modules, including deployment checks, return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
 | Differential tests | Halt reasons and fees, blob fees, random CLZ inputs, historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
-| Benchmarks | Fresh and reused ADD handles, paid INVALID, unknown and inactive instructions, three kinds of gas exhaustion, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
+| Benchmarks | Fresh and reused ADD handles, paid rejected deployments, INVALID, unknown and inactive instructions, three kinds of gas exhaustion, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
 
 The benchmark checks success, output bytes and logs against REVM before timing.
 Cold samples include cloning the database and constructing and dropping the adapter.

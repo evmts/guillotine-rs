@@ -340,6 +340,25 @@ fn main() {
                 oracle.transact(black_box(halt.clone())).unwrap()
             }));
         }
+        let rejected = TxEnv {
+            kind: TxKind::Create,
+            data: Bytes::from_static(&[0x60, 0xef, 0x5f, 0x53, 0x60, 1, 0x5f, 0xf3]),
+            ..tx.clone()
+        };
+        let got = native.transact_with_accounting(rejected.clone()).unwrap();
+        assert!(got.result.is_halt());
+        assert_eq!(
+            got.result,
+            oracle.transact(rejected.clone()).unwrap().result
+        );
+        results.push(run_bench("paid_create_ef", iters, || {
+            native
+                .transact_with_accounting(black_box(rejected.clone()))
+                .unwrap()
+        }));
+        results.push(run_bench("revm_paid_create_ef", iters, || {
+            oracle.transact(black_box(rejected.clone())).unwrap()
+        }));
         let blob = TxEnv {
             tx_type: 3,
             max_fee_per_blob_gas: 1,

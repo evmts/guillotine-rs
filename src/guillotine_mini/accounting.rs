@@ -30,7 +30,7 @@ where
     ///
     /// The gas limit includes intrinsic costs. Commit the returned state to apply
     /// fees, the sender nonce and any successful execution effects. Classified
-    /// outer call halts spend the full gas limit and roll back the transfer.
+    /// call and constructor halts spend the full gas limit and roll back the transfer.
     /// Use [Self::transact] for execution alone.
     ///
     /// # Errors

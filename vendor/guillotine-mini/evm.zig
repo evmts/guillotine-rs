@@ -802,25 +802,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             // Execute the frame (don't cache pointer - it may become invalid during nested calls)
             self.frames.items[self.frames.items.len - 1].execute() catch |err| {
                 var failed = makeFailure(self.arena.allocator(), 0);
-                const fault = &self.frames.items[self.frames.items.len - 1];
-                const op = fault.getCurrentOpcode() orelse return failed;
-                failed.halt = switch (err) {
-                    error.OutOfGas => .basic_out_of_gas,
-                    error.MemoryOutOfGas => .memory_out_of_gas,
-                    error.SstoreSentryOutOfGas => .sstore_sentry_out_of_gas,
-                    error.ReturnDataOutOfOffset => .return_data_out_of_offset,
-                    error.InvalidOperandOutOfGas => .invalid_operand_out_of_gas,
-                    error.OpcodeNotFound => .opcode_not_found,
-                    error.InvalidOpcode => CallResult.Halt.invalidOpcode(op, fault.gas_remaining),
-                    error.InvalidJump => .invalid_jump,
-                    // A destination too wide to index is also an invalid jump.
-                    error.OutOfBounds => if (op == 0x56 or op == 0x57) .invalid_jump else .none,
-                    error.StackOverflow => .stack_overflow,
-                    // REVM 30's DUP and SWAP report StackOverflow on any
-                    // failed stack operation, including a missing source.
-                    error.StackUnderflow => if (op >= 0x80 and op <= 0x9f) .stack_overflow else .stack_underflow,
-                    else => .none,
-                };
+                failed.halt = frameHalt(&self.frames.items[self.frames.items.len - 1], err);
                 return failed;
             };
 
@@ -856,6 +838,27 @@ pub fn Evm(comptime config: EvmConfig) type {
             return self.completeCall(result);
         }
 
+        fn frameHalt(fault: *const FrameType, err: anyerror) CallResult.Halt {
+            const op = fault.getCurrentOpcode() orelse return .none;
+            return switch (err) {
+                error.OutOfGas => .basic_out_of_gas,
+                error.MemoryOutOfGas => .memory_out_of_gas,
+                error.SstoreSentryOutOfGas => .sstore_sentry_out_of_gas,
+                error.ReturnDataOutOfOffset => .return_data_out_of_offset,
+                error.InvalidOperandOutOfGas => .invalid_operand_out_of_gas,
+                error.OpcodeNotFound => .opcode_not_found,
+                error.InvalidOpcode => CallResult.Halt.invalidOpcode(op, fault.gas_remaining),
+                error.InvalidJump => .invalid_jump,
+                // A destination too wide to index is also an invalid jump.
+                error.OutOfBounds => if (op == 0x56 or op == 0x57) .invalid_jump else .none,
+                error.StackOverflow => .stack_overflow,
+                // REVM 30's DUP and SWAP report StackOverflow on any
+                // failed stack operation, including a missing source.
+                error.StackUnderflow => if (op >= 0x80 and op <= 0x9f) .stack_overflow else .stack_underflow,
+                else => .none,
+            };
+        }
+
         /// The synchronous adapter supplies the address derived from the
         /// sender's pre-state. inner_create independently derives it from
         /// the nonce after charging the sender, and owns the endowment,
@@ -868,7 +871,11 @@ pub fn Evm(comptime config: EvmConfig) type {
             try self.setNonceWithSnapshot(caller, try std.math.add(u64, nonce, 1));
             const made = try self.inner_create(value, self.pending_bytecode, gas, null);
             const arena = self.arena.allocator();
-            if (!made.success) return self.completeCall(try CallResult.revert_with_data(arena, made.gas_left, made.output));
+            if (!made.success) {
+                var failed = try CallResult.revert_with_data(arena, made.gas_left, made.output);
+                failed.halt = made.halt;
+                return self.completeCall(failed);
+            }
             if (!made.address.equals(target)) return error.InvalidAddress;
             // Read the exact deposit before finalizing same-frame deletions.
             const runtime = self.code.get(target) orelse return error.MissingDeposit;
@@ -1327,7 +1334,15 @@ pub fn Evm(comptime config: EvmConfig) type {
             init_code: []const u8,
             gas: u64,
             salt: ?u256,
-        ) errors.CallError!struct { address: primitives.Address, success: bool, gas_left: u64, output: []const u8 } {
+        ) errors.CallError!struct {
+            address: primitives.Address,
+            success: bool,
+            gas_left: u64,
+            output: []const u8,
+            // Only createTransaction surfaces this tag. A failed child
+            // CREATE or CREATE2 still returns zero to its parent.
+            halt: CallResult.Halt = .none,
+        } {
             // Track if this is a top-level create (contract-creation transaction)
             // We detect this when there is no active frame yet.
             // Used to avoid double-incrementing the sender's nonce (runner already increments it)
@@ -1452,6 +1467,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 return .{
                     .address = primitives.ZERO_ADDRESS,
                     .success = false,
+                    .halt = .create_collision,
                     .gas_left = 0,
                     .output = &[_]u8{},
                 };
@@ -1533,11 +1549,13 @@ pub fn Evm(comptime config: EvmConfig) type {
             defer _ = self.frames.pop();
 
             // Execute frame
-            self.frames.items[self.frames.items.len - 1].execute() catch {
+            self.frames.items[self.frames.items.len - 1].execute() catch |err| {
+                const halt = frameHalt(&self.frames.items[self.frames.items.len - 1], err);
                 self.revertTo(saved);
                 return .{
                     .address = primitives.ZERO_ADDRESS,
                     .success = false,
+                    .halt = halt,
                     .gas_left = 0,
                     .output = &[_]u8{},
                 };
@@ -1568,6 +1586,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 return .{
                     .address = primitives.ZERO_ADDRESS,
                     .success = false,
+                    .halt = if (reserved) .reserved_prefix else if (oversized) .runtime_too_large else .basic_out_of_gas,
                     .gas_left = 0,
                     .output = &[_]u8{},
                 };

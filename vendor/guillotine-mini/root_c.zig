@@ -497,7 +497,7 @@ export fn evm_has_result(handle: ?*EvmHandle) bool {
     return ctx.result != null;
 }
 
-/// See CallResult.Halt. Zero means no classified outer call halt.
+/// See CallResult.Halt. Zero means no classified outer call or deployment halt.
 export fn evm_halt_reason(handle: ?*EvmHandle) u8 {
     const h = handle orelse return 0;
     const ctx: *ExecutionContext = @ptrCast(@alignCast(h));

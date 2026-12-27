@@ -1191,4 +1191,35 @@ theorem return_copy_each_read (maxIndex size src len dest budget cost i : Nat)
   have h := (return_copy_admitted maxIndex size src len dest budget cost fits).mp ok
   omega
 
+/-- A successful constructor still has three ordered deposit checks.
+    The height of the fork controls which checks are active. -/
+def depositHaltTag (homestead spurious london : Bool) (runtime : List UInt8) (gas : Nat) : Nat :=
+  if london = true ∧ runtime.head? = some 239 then 13
+  else if spurious = true ∧ 24576 < runtime.length then 14
+  else if homestead = true ∧ gas < runtime.length * 200 then 7
+  else 0
+
+theorem deposit_prefix_precedes_size_and_price (tail : List UInt8) (gas : Nat) :
+    depositHaltTag true true true (239 :: tail) gas = 13 := by
+  simp [depositHaltTag]
+
+theorem deposit_size_precedes_price (code : List UInt8) (gas : Nat)
+    (ok : code.head? ≠ some 239) (large : 24576 < code.length) :
+    depositHaltTag true true true code gas = 14 := by
+  simp [depositHaltTag, ok, large]
+
+theorem deposit_unpaid_tag (code : List UInt8) (gas : Nat) :
+    depositHaltTag true true true code gas = 7 ↔
+      code.head? ≠ some 239 ∧ code.length ≤ 24576 ∧ gas < code.length * 200 := by
+  unfold depositHaltTag
+  simp only [true_and]
+  repeat' first | split | omega | grind
+
+theorem deposit_success_iff (homestead spurious london : Bool) (code : List UInt8) (gas : Nat) :
+    depositHaltTag homestead spurious london code gas = 0 ↔
+      (spurious = true → code.length ≤ 24576) ∧
+      (depositResult homestead london code gas).isSome = true := by
+  unfold depositHaltTag depositResult
+  cases homestead <;> cases spurious <;> cases london <;> simp <;> split <;> simp_all <;> grind
+
 end GuillotineRsFormal

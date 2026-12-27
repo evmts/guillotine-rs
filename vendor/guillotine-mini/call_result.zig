@@ -5,7 +5,7 @@ pub fn CallResult(config: anytype) type {
     return struct {
         const Self = @This();
 
-        // Stable C ABI tags for synchronous outer call errors.
+        // Stable C ABI tags for synchronous outer call and deployment errors.
         pub const Halt = enum(u8) {
             none = 0,
             invalid_fe = 1,
@@ -19,6 +19,9 @@ pub fn CallResult(config: anytype) type {
             sstore_sentry_out_of_gas = 9,
             return_data_out_of_offset = 10,
             invalid_operand_out_of_gas = 11,
+            create_collision = 12,
+            reserved_prefix = 13,
+            runtime_too_large = 14,
 
             // REVM 30 charges the table cost before testing activation. Only
             // handlers that rejected this fork reach here. Dynamic charges do

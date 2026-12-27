@@ -2480,6 +2480,211 @@ mod transaction_accounting {
         actual
     }
 
+    mod exceptional_creations {
+        use super::*;
+        use revm::context::result::{HaltReason, OutOfGasError};
+        use revm::handler::validation::validate_initial_tx_gas;
+
+        fn deploy(code: &[u8], budget: u64) -> TxEnv {
+            let mut tx = call();
+            tx.kind = TxKind::Create;
+            tx.data = Bytes::copy_from_slice(code);
+            tx.gas_limit = validate_initial_tx_gas(&tx, SpecId::CANCUN, false)
+                .unwrap()
+                .initial_gas
+                + budget;
+            tx
+        }
+
+        fn check(db: InMemoryDB, tx: TxEnv, reason: HaltReason) {
+            let limit = tx.gas_limit;
+            let got = compare(db, tx, SpecId::CANCUN, MINER);
+            assert_eq!(
+                got.result,
+                ExecutionResult::Halt {
+                    reason,
+                    gas_used: limit
+                }
+            );
+            assert_eq!(got.state[&OWNER].info.nonce, 4);
+            assert!(!got.state.contains_key(&OWNER.create(3)));
+        }
+
+        fn failure(init: &[u8], reason: HaltReason) {
+            check(database(&[]), deploy(init, 45000), reason);
+        }
+
+        #[test]
+        fn collision_on_nonce() {
+            let mut db = database(&[]);
+            db.insert_account_info(
+                OWNER.create(3),
+                AccountInfo {
+                    nonce: 1,
+                    ..Default::default()
+                },
+            );
+            check(db, deploy(&[0], 1000), HaltReason::CreateCollision);
+        }
+
+        #[test]
+        fn collision_on_code_before_constructor_fault() {
+            let mut db = database(&[]);
+            db.insert_account_info(
+                OWNER.create(3),
+                AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from_static(&[0]))),
+            );
+            check(db, deploy(&[0xfe], 1000), HaltReason::CreateCollision);
+        }
+
+        #[test]
+        fn reserved_prefix() {
+            failure(
+                &[0x60, 0xef, 0x5f, 0x53, 0x60, 1, 0x5f, 0xf3],
+                HaltReason::CreateContractStartingWithEF,
+            );
+        }
+
+        #[test]
+        fn reserved_prefix_before_size_and_price() {
+            failure(
+                &[0x60, 0xef, 0x5f, 0x53, 0x61, 0x60, 1, 0x5f, 0xf3],
+                HaltReason::CreateContractStartingWithEF,
+            );
+        }
+
+        #[test]
+        fn oversized_before_deposit_price() {
+            failure(
+                &[0x61, 0x60, 1, 0x5f, 0xf3],
+                HaltReason::CreateContractSizeLimit,
+            );
+        }
+
+        #[test]
+        fn exact_size_limit_still_charges_deposit() {
+            failure(
+                &[0x61, 0x60, 0, 0x5f, 0xf3],
+                HaltReason::OutOfGas(OutOfGasError::Basic),
+            );
+        }
+
+        #[test]
+        fn deposit_short_by_one() {
+            check(
+                database(&[]),
+                deploy(&[0x60, 1, 0x5f, 0xf3], 207),
+                HaltReason::OutOfGas(OutOfGasError::Basic),
+            );
+        }
+
+        #[test]
+        fn deposit_exactly_funded() {
+            let got = compare(
+                database(&[]),
+                deploy(&[0x60, 1, 0x5f, 0xf3], 208),
+                SpecId::CANCUN,
+                MINER,
+            );
+            assert!(got.state[&OWNER.create(3)].is_created());
+        }
+
+        #[test]
+        fn invalid_after_storage_and_log() {
+            failure(
+                &[0x60, 1, 0x5f, 0x55, 0x5f, 0x5f, 0xa0, 0xfe],
+                HaltReason::InvalidFEOpcode,
+            );
+        }
+
+        #[test]
+        fn invalid_jump() {
+            failure(&[0x5f, 0x56], HaltReason::InvalidJump);
+        }
+
+        #[test]
+        fn missing_operand() {
+            failure(&[0x50], HaltReason::StackUnderflow);
+        }
+
+        #[test]
+        fn unknown_opcode() {
+            failure(&[0x0c], HaltReason::OpcodeNotFound);
+        }
+
+        #[test]
+        fn bad_copy() {
+            failure(&[0x60, 1, 0x5f, 0x5f, 0x3e], HaltReason::OutOfOffset);
+        }
+
+        #[test]
+        fn constructor_memory() {
+            failure(
+                &[0x63, 1, 0, 0, 0, 0x51],
+                HaltReason::OutOfGas(OutOfGasError::Memory),
+            );
+        }
+
+        #[test]
+        fn empty_revert_with_no_gas_left() {
+            let got = compare(
+                database(&[]),
+                deploy(&[0x5f, 0x5f, 0xfd], 4),
+                SpecId::CANCUN,
+                MINER,
+            );
+            assert!(matches!(got.result, ExecutionResult::Revert { .. }));
+        }
+
+        #[test]
+        fn child_failure_does_not_halt_parent() {
+            // Store INVALID as child init code. Return the zero from CREATE
+            // as the parent's 32-byte runtime.
+            let init = [
+                0x60, 0xfe, 0x5f, 0x53, 0x60, 1, 0x5f, 0x5f, 0xf0, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3,
+            ];
+            let got = compare(database(&[]), deploy(&init, 600_000), SpecId::CANCUN, MINER);
+            assert_eq!(got.result.output().unwrap().as_ref(), &[0; 32]);
+            assert_eq!(got.state[&OWNER.create(3)].info.nonce, 2);
+            assert!(!got.state.contains_key(&OWNER.create(3).create(1)));
+        }
+
+        #[test]
+        fn deposit_gas_grid() {
+            // PUSH2, PUSH0, RETURN. Charge for memory in whole words
+            // and code per byte, including the quadratic memory term.
+            for size in [
+                1u64, 2, 3, 15, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 703, 704,
+                705, 736, 737, 1024, 2048,
+            ] {
+                let words = size.div_ceil(32);
+                let cost = 5 + 3 * words + words * words / 512 + 200 * size;
+                let init = [0x61, (size >> 8) as u8, size as u8, 0x5f, 0xf3];
+                for budget in [cost - 1, cost, cost + 1] {
+                    let got = compare(database(&[]), deploy(&init, budget), SpecId::CANCUN, MINER);
+                    assert_eq!(
+                        got.result.is_success(),
+                        budget >= cost,
+                        "size={size}, budget={budget}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn constructor_revert_preserves_data() {
+            let got = compare(
+                database(&[]),
+                deploy(&[0x60, 13, 0x5f, 0x53, 0x60, 1, 0x5f, 0xfd], 100),
+                SpecId::CANCUN,
+                MINER,
+            );
+            assert!(
+                matches!(got.result,ExecutionResult::Revert{output,..} if output.as_ref()==[13])
+            );
+        }
+    }
+
     mod exceptional_calls {
         use super::*;
         use revm::context::result::HaltReason;

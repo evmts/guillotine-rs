@@ -162,7 +162,7 @@ extern "C" {
     /// Returns 256 when there is no completion, including after reset.
     pub fn evm_completion_opcode(handle: *mut EvmHandle) -> u16;
 
-    /// Outer call failure tag from CallResult.Halt, zero when unclassified.
+    /// Outer call or deployment failure tag from CallResult.Halt, zero when unclassified.
     pub fn evm_halt_reason(handle: *mut EvmHandle) -> u8;
 
     /// Get length of output data
@@ -385,6 +385,101 @@ mod tests {
             assert_eq!(execute(), [0; 32]);
             evm_destroy(handle);
         }
+    }
+
+    fn assert_deployment_tag(code: &[u8], gas: i64, occupied: bool, expected: u8) {
+        // SAFETY: the handle is exclusively owned until destruction. All
+        // buffers outlive synchronous execution and the following reset.
+        unsafe {
+            let h = evm_create(b"Cancun".as_ptr(), 6, 0);
+            assert!(!h.is_null());
+            let zeros = [0u8; 32];
+            let z = zeros.as_ptr();
+            let target = revm::primitives::Address::ZERO.create(0);
+            assert!(evm_set_bytecode(h, code.as_ptr(), code.len()));
+            assert!(evm_set_execution_context(
+                h,
+                gas,
+                z,
+                target.as_ptr(),
+                z,
+                z,
+                0
+            ));
+            evm_set_blockchain_context(h, z, 1, 0, z, z, z, 30_000_000, z, z);
+            if occupied {
+                assert!(evm_set_nonce(h, target.as_ptr(), 1));
+            }
+            assert!(!evm_execute_create(h));
+            assert!(evm_has_result(h));
+            assert_eq!(evm_halt_reason(h), expected);
+            assert_eq!(evm_completion_opcode(h), 256);
+            assert_eq!(evm_get_gas_remaining(h), 0);
+            evm_reset(h);
+            assert!(!evm_has_result(h));
+            assert_eq!(evm_halt_reason(h), 0);
+            evm_destroy(h);
+        }
+    }
+
+    #[test]
+    fn deployment_tag_collision() {
+        assert_deployment_tag(&[0xfe], 1000, true, 12);
+    }
+
+    #[test]
+    fn deployment_tag_prefix() {
+        assert_deployment_tag(
+            &[0x60, 0xef, 0x5f, 0x53, 0x60, 1, 0x5f, 0xf3],
+            1000,
+            false,
+            13,
+        );
+    }
+
+    #[test]
+    fn deployment_tag_size() {
+        assert_deployment_tag(&[0x61, 0x60, 1, 0x5f, 0xf3], 10000, false, 14);
+    }
+
+    #[test]
+    fn deployment_tag_deposit() {
+        assert_deployment_tag(&[0x60, 1, 0x5f, 0xf3], 207, false, 7);
+    }
+
+    #[test]
+    fn deployment_tag_invalid() {
+        assert_deployment_tag(&[0xfe], 1000, false, 1);
+    }
+
+    #[test]
+    fn deployment_tag_stack() {
+        assert_deployment_tag(&[0x50], 1000, false, 3);
+    }
+
+    #[test]
+    fn deployment_tag_memory() {
+        assert_deployment_tag(&[0x63, 1, 0, 0, 0, 0x51], 1000, false, 8);
+    }
+
+    #[test]
+    fn deployment_tag_copy() {
+        assert_deployment_tag(&[0x60, 1, 0x5f, 0x5f, 0x3e], 1000, false, 10);
+    }
+
+    #[test]
+    fn deployment_tag_jump() {
+        assert_deployment_tag(&[0x5f, 0x56], 1000, false, 2);
+    }
+
+    #[test]
+    fn deployment_tag_explicit_revert() {
+        assert_deployment_tag(&[0x5f, 0x5f, 0xfd], 4, false, 0);
+    }
+
+    #[test]
+    fn deployment_tag_unknown() {
+        assert_deployment_tag(&[0x0c], 1000, false, 5);
     }
 
     fn assert_halt_tag(code: &[u8], expected: u8) {
