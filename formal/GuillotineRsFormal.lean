@@ -1270,4 +1270,47 @@ theorem sender_admission (code : Option SenderCode) (emptyHash checkCode checkNo
   | some kind =>
     cases kind <;> simp [senderDecision] <;> grind
 
+/-- A typed first-frame designation selects instructions once, while
+    state changes continue to use the transaction destination. -/
+inductive EntryCode where
+  | legacy (bytes : List UInt8)
+  | designation (source : Nat)
+  deriving DecidableEq
+
+structure InitialCall where
+  stateAddress : Nat
+  code : EntryCode
+  warm : List Nat
+
+def initialCall (db : Nat → EntryCode) (dst : Nat) (addresses : List Nat) : InitialCall :=
+  match db dst with
+  | .legacy bytes => ⟨dst, .legacy bytes, addresses⟩
+  | .designation src =>
+    ⟨dst, db src, if src ∈ addresses then addresses else addresses ++ [src]⟩
+
+theorem initial_call_preserves_state_address (db : Nat → EntryCode) (dst : Nat) (a : List Nat) :
+    (initialCall db dst a).stateAddress = dst := by
+  unfold initialCall
+  split <;> rfl
+
+theorem initial_call_single_hop (db : Nat → EntryCode) (dst src : Nat) (a : List Nat)
+    (h : db dst = .designation src) :
+    (initialCall db dst a).code = db src := by
+  simp [initialCall, h]
+
+theorem initial_call_warm_exact (db : Nat → EntryCode) (dst src other : Nat) (a : List Nat)
+    (h : db dst = .designation src) :
+    other ∈ (initialCall db dst a).warm ↔ other ∈ a ∨ other = src := by
+  by_cases hs : src ∈ a <;> simp [initialCall, h, hs] <;> grind
+
+theorem initial_call_keeps_explicit_duplicates (db : Nat → EntryCode) (dst src : Nat)
+    (a : List Nat) (h : db dst = .designation src) (listed : src ∈ a) :
+    (initialCall db dst a).warm = a := by
+  simp [initialCall, h, listed]
+
+theorem initial_call_legacy (db : Nat → EntryCode) (dst : Nat) (bytes : List UInt8)
+    (a : List Nat) (h : db dst = .legacy bytes) :
+    initialCall db dst a = ⟨dst, .legacy bytes, a⟩ := by
+  simp [initialCall, h]
+
 end GuillotineRsFormal

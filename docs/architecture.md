@@ -97,6 +97,23 @@ The context transaction is restored immediately after validation.
 Calls start with the next nonce. Creation passes the original nonce to the
 native constructor path so the address derivation and increment happen once.
 
+For a top-level call, the adapter resolves code using REVM 30's
+`first_frame_input` rule. A typed `Bytecode::Eip7702` selects one source
+account. A missing source supplies empty code. A second designation is
+passed through as bytes without another lookup. Both reads support detached
+code via `code_by_hash`. The native frame receives the resolved instructions,
+while the account bridge seeds the original destination record. This keeps
+`CODESIZE` distinct from `EXTCODESIZE` and preserves the destination for
+storage, value transfer and logs.
+
+The source joins the native warm set after intrinsic pricing. Explicit
+access-list duplicates and storage keys are preserved. Reset clears this
+warmth. For a successful paid zero-value call to another existing account,
+the adapter retains the destination touch from REVM's transfer rule. It
+uses the original account only when no post-execution entry exists.
+Rollback discards the touch. The execution-only API continues to return
+the native state changes without that accounting step.
+
 Sender validation uses the account record directly when code is inline or
 the code hash is empty. Otherwise it calls `code_by_hash` before validating
 the nonce. Database errors propagate unchanged. REVM checks EIP-3607 before

@@ -130,6 +130,17 @@ Commit its state even on a revert to apply the fee and nonce. A rejected
 transaction returns an error without a state diff. The original
 `transact` method still takes an execution-only budget.
 
+For a call to an account with an existing `Bytecode::Eip7702` designation,
+both entry points follow one hop to load the instructions. The destination
+keeps its own address, balance, stored code and storage. The source becomes
+warm without an extra access-list fee. Legacy bytecode with the same prefix
+still executes as legacy code. This follows REVM 30's typed database records.
+It does not apply new authorizations or enable delegated senders.
+
+With accounting, successful zero-value calls mark an existing destination
+as touched even if its balance and storage do not change. A revert discards
+that touch.
+
 When sender code is absent from the account record and the code hash is
 nonempty, the adapter asks the database for the code before checking the
 nonce. A failed lookup returns `EVMError::Database`. With EIP-3607 enabled,
@@ -234,12 +245,12 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 115 theorems across 2 modules, including sender validation, deployment checks, return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 120 theorems across 2 modules, including one-hop destination resolution, sender validation, deployment checks, return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
 | Differential tests | Halt reasons and fees, blob fees, random CLZ inputs, historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
-| Benchmarks | Fresh and reused ADD handles, contract sender rejection, paid rejected deployments, INVALID, unknown and inactive instructions, three kinds of gas exhaustion, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
+| Benchmarks | Fresh, reused and delegated ADD calls, contract sender rejection, paid rejected deployments, INVALID, unknown and inactive instructions, three kinds of gas exhaustion, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
 
 The benchmark checks success, output bytes and logs against REVM before timing.
 Cold samples include cloning the database and constructing and dropping the adapter.

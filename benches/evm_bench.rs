@@ -409,6 +409,38 @@ fn main() {
         }
     }
 
+    // Reuse the same pre-state and compare delegated ADD against REVM.
+    {
+        let mut delegated = db.clone();
+        delegated.insert_account_info(
+            contract_stop,
+            AccountInfo::default().with_code(Bytecode::new_eip7702(contract_add)),
+        );
+        let make = || {
+            Context::mainnet()
+                .modify_cfg_chained(|c| c.spec = SpecId::PRAGUE)
+                .with_db(delegated.clone())
+        };
+        let tx = TxEnv::builder()
+            .kind(TxKind::Call(contract_stop))
+            .gas_limit(100_000)
+            .build()
+            .unwrap();
+        let mut native = GuillotineMiniEvm::try_new(make()).unwrap();
+        let mut oracle = make().build_mainnet();
+        let got = native.transact_with_accounting(tx.clone()).unwrap();
+        assert!(got.result.is_success());
+        assert_eq!(got.result, oracle.transact(tx.clone()).unwrap().result);
+        results.push(run_bench("delegated_add", iters, || {
+            native
+                .transact_with_accounting(black_box(tx.clone()))
+                .unwrap()
+        }));
+        results.push(run_bench("revm_delegated_add", iters, || {
+            oracle.transact(black_box(tx.clone())).unwrap()
+        }));
+    }
+
     // Reused handle, one historical read and a 32-byte return.
     {
         let mut history = db.clone();

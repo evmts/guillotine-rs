@@ -65,9 +65,39 @@ use revm::{
         Cfg, Transaction,
     },
     database_interface::Database,
-    primitives::{hardfork::SpecId, Bytes, Log as RevmLog, LogData, TxKind, B256, U256},
+    primitives::{hardfork::SpecId, Address, Bytes, Log as RevmLog, LogData, TxKind, B256, U256},
     state::{Account, AccountInfo, Bytecode, EvmState, EvmStorageSlot},
 };
+
+fn stored_code<DB: Database>(
+    db: &mut DB,
+    account: Option<&AccountInfo>,
+) -> Result<Bytecode, DB::Error> {
+    let Some(info) = account else {
+        return Ok(Bytecode::default());
+    };
+    match &info.code {
+        Some(code) => Ok(code.clone()),
+        None if info.is_empty_code_hash() => Ok(Bytecode::default()),
+        None => db.code_by_hash(info.code_hash),
+    }
+}
+
+// Match REVM 30 first_frame_input. Follow a typed designation once. The
+// source is warm, but only its instructions replace those of the destination.
+fn initial_code<DB: Database>(
+    db: &mut DB,
+    destination: Option<&AccountInfo>,
+) -> Result<(Bytecode, Option<Address>), DB::Error> {
+    match stored_code(db, destination)? {
+        Bytecode::Eip7702(marker) => {
+            let source = marker.delegated_address;
+            let account = db.basic(source)?;
+            Ok((stored_code(db, account.as_ref())?, Some(source)))
+        }
+        code => Ok((code, None)),
+    }
+}
 
 /// REVM-compatible EVM using guillotine-mini as the execution engine
 pub struct GuillotineMiniEvm<CTX> {
@@ -186,34 +216,17 @@ where
             .map_err(|_| EvmAdapterError::Ffi("gas limit exceeds the native range"))?;
 
         let mut creator = None;
-        // Extract contract address and bytecode
-        let (contract_addr, bytecode) = match tx.kind {
+        let mut touched_destination = None;
+        let (contract_addr, bytecode, warm_source) = match tx.kind {
             TxKind::Call(addr) => {
-                // Get code from database
-                let acc = self
-                    .ctx
-                    .journaled_state
-                    .db_mut()
-                    .basic(addr)
-                    .map_err(EvmAdapterError::Db)?;
-                let code = match acc {
-                    Some(info) => match info.code {
-                        Some(code) => Some(code),
-                        None if info.code_hash != revm::primitives::KECCAK_EMPTY => Some(
-                            self.ctx
-                                .journaled_state
-                                .db_mut()
-                                .code_by_hash(info.code_hash)
-                                .map_err(EvmAdapterError::Db)?,
-                        ),
-                        None => None,
-                    },
-                    None => None,
-                };
-                let code = code
-                    .map(|code| code.original_byte_slice().to_vec())
-                    .unwrap_or_default();
-                (addr, code)
+                let db = self.ctx.journaled_state.db_mut();
+                let destination = db.basic(addr).map_err(EvmAdapterError::Db)?;
+                let (code, source) =
+                    initial_code(db, destination.as_ref()).map_err(EvmAdapterError::Db)?;
+                if prepaid.is_some() && tx.value.is_zero() && addr != tx.caller {
+                    touched_destination = destination;
+                }
+                (addr, code.original_byte_slice().to_vec(), source)
             }
             TxKind::Create => {
                 let mut sender = match prepaid {
@@ -241,7 +254,7 @@ where
                     .checked_add(1)
                     .ok_or(EvmAdapterError::Ffi("creation nonce overflow"))?;
                 creator = Some(sender);
-                (target, tx.data.to_vec())
+                (target, tx.data.to_vec(), None)
             }
         };
 
@@ -344,9 +357,15 @@ where
             );
         }
 
-        // Forward EIP-2930 access list entries (addresses and storage keys).
-        if !tx.access_list.0.is_empty() {
-            let mut addresses = Vec::with_capacity(tx.access_list.0.len() * 20);
+        // REVM loads the source into the warm set for the first frame.
+        // Extend only the native warm set, leaving the priced transaction
+        // and all explicit EIP-2930 storage keys intact.
+        let extra_source = warm_source
+            .filter(|source| !tx.access_list.0.iter().any(|item| item.address == *source));
+        if !tx.access_list.0.is_empty() || extra_source.is_some() {
+            let mut addresses = Vec::with_capacity(
+                (tx.access_list.0.len() + usize::from(extra_source.is_some())) * 20,
+            );
             let mut key_addresses = Vec::new();
             let mut key_slots = Vec::new();
             for item in &tx.access_list.0 {
@@ -356,7 +375,10 @@ where
                     key_slots.extend_from_slice(key.as_slice());
                 }
             }
-            let addr_count = tx.access_list.0.len();
+            if let Some(source) = extra_source {
+                addresses.extend_from_slice(source.as_slice());
+            }
+            let addr_count = addresses.len() / 20;
             // SAFETY: `self.handle` is live and exclusively borrowed, and `addresses` has `addr_count * 20` bytes.
             let addrs_set = unsafe {
                 ffi::evm_set_access_list_addresses(self.handle, addresses.as_ptr(), addr_count)
@@ -676,6 +698,16 @@ where
                     .storage
                     .insert(slot, EvmStorageSlot::new_changed(original, value, 0));
             }
+
+            // A successful zero-value transfer touches an existing target
+            // even without a journaled write. Keep any post-execution state
+            // and never replace the stored designation with executable code.
+            if let Some(info) = touched_destination {
+                state
+                    .entry(contract_addr)
+                    .or_insert_with(|| Account::from(info))
+                    .mark_touch();
+            }
         }
 
         // A failed constructor rolls back the transfer and child writes.
@@ -767,6 +799,120 @@ unsafe impl<CTX> Sync for GuillotineMiniEvm<CTX> where CTX: Sync {}
 mod tests {
     use super::*;
     use revm::MainContext;
+
+    mod initial_code_tests {
+        use super::*;
+        use revm::database::InMemoryDB;
+
+        const TO: Address = Address::repeat_byte(0x33);
+        const SOURCE: Address = Address::repeat_byte(0x44);
+
+        fn resolve(db: &mut InMemoryDB, address: Address) -> (Bytecode, Option<Address>) {
+            let destination = db.basic(address).unwrap();
+            initial_code(db, destination.as_ref()).unwrap()
+        }
+        fn marker() -> Bytecode {
+            Bytecode::new_eip7702(SOURCE)
+        }
+        fn program() -> Bytecode {
+            Bytecode::new_legacy(Bytes::from_static(&[0x60, 0, 0x50]))
+        }
+        fn insert(db: &mut InMemoryDB, addr: Address, code: Bytecode, by_hash: bool) {
+            let mut info = AccountInfo::default().with_code(code);
+            if by_hash {
+                db.cache
+                    .contracts
+                    .insert(info.code_hash, info.code.take().unwrap());
+            }
+            db.insert_account_info(addr, info);
+        }
+
+        #[test]
+        fn absent_destination() {
+            let mut db = InMemoryDB::default();
+            assert_eq!(resolve(&mut db, TO), (Bytecode::default(), None));
+        }
+
+        #[test]
+        fn empty_hash_without_inline_code() {
+            let mut db = InMemoryDB::default();
+            db.insert_account_info(
+                TO,
+                AccountInfo {
+                    code: None,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(resolve(&mut db, TO), (Bytecode::default(), None));
+        }
+
+        #[test]
+        fn ordinary_detached_program() {
+            let mut db = InMemoryDB::default();
+            insert(&mut db, TO, program(), true);
+            assert_eq!(resolve(&mut db, TO), (program(), None));
+        }
+
+        #[test]
+        fn ordinary_marker_shaped_bytes() {
+            let mut db = InMemoryDB::default();
+            let code = Bytecode::new_legacy(marker().original_bytes());
+            insert(&mut db, TO, code.clone(), true);
+            assert_eq!(resolve(&mut db, TO), (code, None));
+        }
+
+        #[test]
+        fn detached_marker_and_program() {
+            let mut db = InMemoryDB::default();
+            insert(&mut db, TO, marker(), true);
+            insert(&mut db, SOURCE, program(), true);
+            assert_eq!(resolve(&mut db, TO), (program(), Some(SOURCE)));
+        }
+
+        #[test]
+        fn missing_source_still_warms() {
+            let mut db = InMemoryDB::default();
+            insert(&mut db, TO, marker(), false);
+            assert_eq!(resolve(&mut db, TO), (Bytecode::default(), Some(SOURCE)));
+        }
+
+        #[test]
+        fn self_reference_stops_after_one_hop() {
+            let mut db = InMemoryDB::default();
+            insert(&mut db, SOURCE, marker(), false);
+            assert_eq!(resolve(&mut db, SOURCE), (marker(), Some(SOURCE)));
+        }
+
+        #[test]
+        fn two_account_cycle_returns_second_designation() {
+            let mut db = InMemoryDB::default();
+            insert(&mut db, TO, marker(), false);
+            insert(&mut db, SOURCE, Bytecode::new_eip7702(TO), true);
+            assert_eq!(
+                resolve(&mut db, TO),
+                (Bytecode::new_eip7702(TO), Some(SOURCE))
+            );
+        }
+
+        #[test]
+        fn resolution_preserves_stored_marker() {
+            let mut db = InMemoryDB::default();
+            insert(&mut db, TO, marker(), false);
+            insert(&mut db, SOURCE, program(), false);
+            assert_eq!(resolve(&mut db, TO).0, program());
+            assert_eq!(db.basic(TO).unwrap().unwrap().code.unwrap(), marker());
+        }
+
+        #[test]
+        fn replacing_source_changes_execution() {
+            let mut db = InMemoryDB::default();
+            insert(&mut db, TO, marker(), true);
+            insert(&mut db, SOURCE, program(), false);
+            assert_eq!(resolve(&mut db, TO).0, program());
+            insert(&mut db, SOURCE, Bytecode::default(), false);
+            assert!(resolve(&mut db, TO).0.is_empty());
+        }
+    }
 
     #[test]
     fn test_evm_creation() {

@@ -2480,6 +2480,344 @@ mod transaction_accounting {
         actual
     }
 
+    #[test]
+    fn zero_value_touch_keeps_existing_destination() {
+        let tx = TxEnv {
+            value: U256::ZERO,
+            ..call()
+        };
+        let got = compare(database(&[0]), tx, SpecId::PRAGUE, MINER);
+        assert!(got.state[&CONTRACT].is_touched());
+        assert_eq!(got.state[&CONTRACT].info.balance, U256::from(21));
+    }
+
+    #[test]
+    fn zero_value_touch_does_not_survive_revert() {
+        let tx = TxEnv {
+            value: U256::ZERO,
+            ..call()
+        };
+        let got = compare(database(&[0x5f, 0x5f, 0xfd]), tx, SpecId::PRAGUE, MINER);
+        assert!(!got.state.contains_key(&CONTRACT));
+    }
+
+    #[test]
+    fn zero_value_touch_preserves_prepaid_self_call() {
+        let tx = TxEnv {
+            value: U256::ZERO,
+            kind: TxKind::Call(OWNER),
+            ..call()
+        };
+        compare(database(&[0]), tx, SpecId::PRAGUE, MINER);
+    }
+
+    mod delegated_destination {
+        use super::*;
+        use revm::context::result::EVMError;
+        use revm::context_interface::transaction::{AccessList, AccessListItem};
+
+        const SOURCE: Address = address!("5656565656565656565656565656565656565656");
+
+        fn fixture(target: Address) -> InMemoryDB {
+            let mut db = database(&[]);
+            db.insert_account_info(
+                CONTRACT,
+                AccountInfo::from_balance(U256::from(21)).with_code(Bytecode::new_eip7702(target)),
+            );
+            db
+        }
+
+        fn delegated(code: &[u8]) -> InMemoryDB {
+            let mut db = fixture(SOURCE);
+            db.insert_account_info(
+                SOURCE,
+                AccountInfo::from_balance(U256::from(900))
+                    .with_code(Bytecode::new_legacy(Bytes::copy_from_slice(code))),
+            );
+            db
+        }
+
+        fn word(init: &[u8]) -> Vec<u8> {
+            let mut code = init.to_vec();
+            code.extend_from_slice(&[0x5f, 0x52, 0x60, 32, 0x5f, 0xf3]);
+            code
+        }
+
+        fn run(code: &[u8]) -> ResultAndState {
+            compare(delegated(code), call(), SpecId::PRAGUE, MINER)
+        }
+
+        fn output(got: &ResultAndState) -> U256 {
+            U256::from_be_slice(got.result.output().unwrap())
+        }
+
+        fn balance_program() -> Vec<u8> {
+            let mut code = vec![0x73];
+            code.extend_from_slice(SOURCE.as_slice());
+            code.push(0x31);
+            word(&code)
+        }
+
+        #[test]
+        fn address_is_destination() {
+            assert_eq!(
+                output(&run(&word(&[0x30]))),
+                U256::from_be_slice(CONTRACT.as_slice())
+            );
+        }
+
+        #[test]
+        fn caller_remains_sender() {
+            assert_eq!(
+                output(&run(&word(&[0x33]))),
+                U256::from_be_slice(OWNER.as_slice())
+            );
+        }
+
+        #[test]
+        fn value_only_moves_to_destination() {
+            let got = run(&word(&[0x47]));
+            assert_eq!(output(&got), U256::from(65));
+            assert!(!got.state.contains_key(&SOURCE));
+        }
+
+        #[test]
+        fn store_and_log_belong_to_destination() {
+            let got = run(&[0x60, 42, 0x5f, 0x55, 0x5f, 0x5f, 0xa0, 0]);
+            assert_eq!(
+                got.state[&CONTRACT].storage[&U256::ZERO].present_value,
+                U256::from(42)
+            );
+            assert_eq!(got.result.logs()[0].address, CONTRACT);
+            assert!(!got.state.contains_key(&SOURCE));
+        }
+
+        #[test]
+        fn load_uses_destination_storage() {
+            let mut db = delegated(&word(&[0x60, 42, 0x54]));
+            db.insert_account_storage(CONTRACT, U256::from(42), U256::from(37))
+                .unwrap();
+            db.insert_account_storage(SOURCE, U256::from(42), U256::from(99))
+                .unwrap();
+            assert_eq!(
+                output(&compare(db, call(), SpecId::PRAGUE, MINER)),
+                U256::from(37)
+            );
+        }
+
+        #[test]
+        fn running_and_stored_code_are_distinct() {
+            let code = word(&[0x38, 0x30, 0x3b, 0x01]);
+            assert_eq!(output(&run(&code)), U256::from(code.len() + 23));
+        }
+
+        #[test]
+        fn source_is_warm_without_access_list_fee() {
+            assert_eq!(output(&run(&balance_program())), U256::from(900));
+        }
+
+        #[test]
+        fn explicit_access_list_still_pays_once() {
+            let tx = TxEnv {
+                tx_type: 1,
+                access_list: AccessList(vec![AccessListItem {
+                    address: SOURCE,
+                    storage_keys: vec![],
+                }]),
+                ..call()
+            };
+            let got = compare(delegated(&balance_program()), tx, SpecId::PRAGUE, MINER);
+            assert_eq!(
+                got.result.gas_used(),
+                run(&balance_program()).result.gas_used() + 2400
+            );
+        }
+
+        #[test]
+        fn delegated_revert_discards_transfer_and_store() {
+            let got = run(&[
+                0x60, 42, 0x5f, 0x55, 0x60, 7, 0x5f, 0x53, 0x60, 1, 0x5f, 0xfd,
+            ]);
+            assert!(
+                matches!(got.result, ExecutionResult::Revert{output,..} if output.as_ref()==[7])
+            );
+            assert!(!got.state.contains_key(&CONTRACT));
+        }
+
+        #[test]
+        fn absent_source_executes_empty_code() {
+            let got = compare(fixture(SOURCE), call(), SpecId::PRAGUE, MINER);
+            assert!(got.result.is_success());
+        }
+
+        #[test]
+        fn precompile_source_does_not_dispatch_precompile() {
+            let mut tx = call();
+            tx.data = Bytes::from_static(&[1, 2, 3]);
+            let got = compare(
+                fixture(Address::with_last_byte(4)),
+                tx,
+                SpecId::PRAGUE,
+                MINER,
+            );
+            assert!(got.result.output().unwrap().is_empty());
+        }
+
+        #[test]
+        fn second_marker_is_not_followed() {
+            let mut db = fixture(SOURCE);
+            db.insert_account_info(
+                SOURCE,
+                AccountInfo::default().with_code(Bytecode::new_eip7702(MINER)),
+            );
+            db.insert_account_info(
+                MINER,
+                AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from_static(&[0]))),
+            );
+            assert!(compare(db, call(), SpecId::PRAGUE, MINER).result.is_halt());
+        }
+
+        #[test]
+        fn database_failure_then_retry_on_same_handle() {
+            let ctx = Context::mainnet()
+                .modify_cfg_chained(|c| c.spec = SpecId::PRAGUE)
+                .with_db(FaultyDb {
+                    inner: delegated(&word(&[0x34])),
+                    fail: FailMode::Basic(SOURCE),
+                    reads: vec![],
+                });
+            let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+            assert_eq!(
+                evm.transact_with_accounting(call()).unwrap_err(),
+                EVMError::Database(TestDbError("basic failed"))
+            );
+            evm.ctx.journaled_state.database.fail = FailMode::None;
+            assert_eq!(
+                output(&evm.transact_with_accounting(call()).unwrap()),
+                U256::from(44)
+            );
+        }
+
+        #[test]
+        fn source_hash_read_failure() {
+            let mut inner = delegated(&word(&[0x34]));
+            inner.cache.accounts.get_mut(&SOURCE).unwrap().info.code = None;
+            let ctx = Context::mainnet()
+                .modify_cfg_chained(|c| c.spec = SpecId::PRAGUE)
+                .with_db(FaultyDb {
+                    inner,
+                    fail: FailMode::CodeByHash,
+                    reads: vec![],
+                });
+            let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+            assert_eq!(
+                evm.transact_with_accounting(call()).unwrap_err(),
+                EVMError::Database(TestDbError("code_by_hash failed"))
+            );
+        }
+
+        #[test]
+        fn execution_only_resets_warm_source_after_marker_removed() {
+            let code = balance_program();
+            let ctx = Context::mainnet()
+                .modify_cfg_chained(|c| c.spec = SpecId::PRAGUE)
+                .with_db(delegated(&code));
+            let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+            let warm = evm.transact(call()).unwrap();
+            evm.ctx.journaled_state.database.insert_account_info(
+                CONTRACT,
+                AccountInfo::default().with_code(Bytecode::new_legacy(code.into())),
+            );
+            let cold = evm.transact(call()).unwrap();
+            assert_eq!(output(&warm), output(&cold));
+            assert_eq!(cold.result.gas_used(), warm.result.gas_used() + 2500);
+        }
+
+        #[test]
+        fn access_and_code_location_matrix() {
+            for spec in [SpecId::PRAGUE, SpecId::OSAKA] {
+                for mask in 0..4 {
+                    for count in 0..=2 {
+                        for value in [0u64, 1, 255, 65536] {
+                            let mut db = delegated(&balance_program());
+                            for (bit, addr) in [(1, CONTRACT), (2, SOURCE)] {
+                                if mask & bit != 0 {
+                                    db.cache.accounts.get_mut(&addr).unwrap().info.code = None;
+                                }
+                            }
+                            let mut tx = call();
+                            tx.value = U256::from(value);
+                            tx.tx_type = 1;
+                            tx.access_list = AccessList(vec![
+                                AccessListItem {
+                                    address: SOURCE,
+                                    storage_keys: vec![B256::ZERO]
+                                };
+                                count
+                            ]);
+                            let got = compare(db, tx, spec, MINER);
+                            assert_eq!(output(&got), U256::from(900));
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn zero_value_commit_keeps_marker_and_storage() {
+            let mut db = delegated(&[0x60, 42, 0x5f, 0x55, 0]);
+            let tx = TxEnv {
+                value: U256::ZERO,
+                ..call()
+            };
+            let got = compare(db.clone(), tx, SpecId::PRAGUE, MINER);
+            db.commit(got.state);
+            assert_eq!(
+                db.basic(CONTRACT).unwrap().unwrap().code,
+                Some(Bytecode::new_eip7702(SOURCE))
+            );
+            assert_eq!(db.storage(CONTRACT, U256::ZERO).unwrap(), U256::from(42));
+            assert_eq!(db.storage(SOURCE, U256::ZERO).unwrap(), U256::ZERO);
+        }
+
+        #[test]
+        fn zero_value_revert_does_not_restore_marker_as_touch() {
+            let tx = TxEnv {
+                value: U256::ZERO,
+                ..call()
+            };
+            let got = compare(delegated(&[0x5f, 0x5f, 0xfd]), tx, SpecId::PRAGUE, MINER);
+            assert!(!got.state.contains_key(&CONTRACT));
+        }
+
+        #[test]
+        fn zero_value_missing_destination_stays_absent_on_commit() {
+            let mut db = database(&[]);
+            db.cache.accounts.remove(&CONTRACT);
+            let tx = TxEnv {
+                value: U256::ZERO,
+                ..call()
+            };
+            let ctx = Context::mainnet()
+                .modify_cfg_chained(|c| c.spec = SpecId::PRAGUE)
+                .with_db(db.clone());
+            let got = GuillotineMiniEvm::try_new(ctx)
+                .unwrap()
+                .transact_with_accounting(tx)
+                .unwrap();
+            assert!(got.result.is_success());
+            db.commit(got.state);
+            assert!(db.basic(CONTRACT).unwrap().is_none());
+        }
+
+        #[test]
+        fn legacy_marker_bytes_are_not_reinterpreted() {
+            let code = Bytecode::new_eip7702(SOURCE);
+            let db = database(code.original_byte_slice());
+            assert!(compare(db, call(), SpecId::PRAGUE, MINER).result.is_halt());
+        }
+    }
+
     mod sender_validation {
         use super::*;
         use revm::context::result::{EVMError, InvalidTransaction};
