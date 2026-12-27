@@ -30,16 +30,13 @@ pub fn Handlers(FrameType: type) type {
             // EIP-214: SSTORE cannot modify state in static call context
             if (frame.is_static) return error.StaticCallViolation;
 
-            // EIP-2200 (Istanbul+): SSTORE sentry gas check
-            // SSTORE requires at least GAS_CALL_STIPEND (2300) gas remaining
-            if (evm.hardfork.isAtLeast(.ISTANBUL)) {
-                if (frame.gas_remaining <= GasConstants.SstoreSentryGas) {
-                    return error.OutOfGas;
-                }
-            }
-
             const key = try frame.popStack();
             const value = try frame.popStack();
+
+            // REVM checks stack operands before the EIP-2200 sentry.
+            if (evm.hardfork.isAtLeast(.ISTANBUL) and frame.gas_remaining <= GasConstants.SstoreSentryGas) {
+                return error.SstoreSentryOutOfGas;
+            }
 
             // Get current value for gas calculation
             const current_value = try evm.storage.get(frame.address, key);

@@ -2503,6 +2503,220 @@ mod transaction_accounting {
             assert_eq!(got.state[&OWNER].info.nonce, 4);
         }
 
+        fn exhausted(code: &[u8], budget: u64, kind: revm::context::result::OutOfGasError) {
+            let mut tx = call();
+            tx.gas_limit = 21_000 + budget;
+            let got = compare(database(code), tx, SpecId::CANCUN, MINER);
+            assert_eq!(
+                got.result,
+                ExecutionResult::Halt {
+                    reason: HaltReason::OutOfGas(kind),
+                    gas_used: 21_000 + budget,
+                }
+            );
+            assert!(!got.state.contains_key(&CONTRACT));
+            assert_eq!(got.state[&OWNER].info.nonce, 4);
+        }
+
+        mod exhaustion {
+            use super::exhausted;
+            use revm::context::result::OutOfGasError::{Basic, Memory, ReentrancySentry};
+
+            #[test]
+            fn sentry_checks_the_stack_first() {
+                use super::*;
+                let mut tx = call();
+                tx.gas_limit = 21_001;
+                let got = compare(database(&[0x55]), tx, SpecId::CANCUN, MINER);
+                assert!(matches!(
+                    got.result,
+                    ExecutionResult::Halt {
+                        reason: HaltReason::StackUnderflow,
+                        ..
+                    }
+                ));
+            }
+
+            #[test]
+            fn sentry_boundary() {
+                use super::*;
+                let code = [0x5f, 0x5f, 0x55];
+                for remaining in [2299, 2300, 2301] {
+                    let mut tx = call();
+                    tx.gas_limit = 21_004 + remaining;
+                    let got = compare(database(&code), tx, SpecId::CANCUN, MINER);
+                    assert_eq!(got.result.is_success(), remaining > 2300);
+                }
+            }
+
+            #[test]
+            fn exact_budget_revert_has_no_halt_tag() {
+                use super::*;
+                let mut tx = call();
+                tx.gas_limit = 21_008;
+                let got = compare(database(&[0x60, 1, 0x5f, 0xfd]), tx, SpecId::CANCUN, MINER);
+                assert!(
+                    matches!(got.result, ExecutionResult::Revert { gas_used: 21_008, output } if output.as_ref() == [0])
+                );
+            }
+
+            // PUSH2 + MLOAD cost six gas before expanding. Test both sides of
+            // word boundaries and the quadratic term against the pinned engine.
+            #[test]
+            fn memory_cost_thresholds() {
+                use super::*;
+                for offset in [
+                    0u16, 1, 31, 32, 33, 671, 672, 673, 704, 705, 1024, 8191, 32768, 65535,
+                ] {
+                    let [hi, lo] = offset.to_be_bytes();
+                    let code = [0x61, hi, lo, 0x51];
+                    let words = (u64::from(offset) + 32).div_ceil(32);
+                    let cost = 6 + 3 * words + words * words / 512;
+                    for budget in [5, 6, cost - 1, cost, cost + 1] {
+                        let mut tx = call();
+                        tx.gas_limit = 21_000 + budget;
+                        let got = compare(database(&code), tx, SpecId::CANCUN, MINER);
+                        assert_eq!(got.result.is_success(), budget >= cost);
+                    }
+                }
+            }
+
+            #[test]
+            fn repeated_access_only_pays_for_new_words() {
+                use super::*;
+                // Two PUSH0/MLOAD pairs cost 5 each, plus one expansion.
+                let mut tx = call();
+                tx.gas_limit = 21_013;
+                let got = compare(
+                    database(&[0x5f, 0x51, 0x5f, 0x51]),
+                    tx,
+                    SpecId::CANCUN,
+                    MINER,
+                );
+                assert!(got.result.is_success());
+            }
+
+            #[test]
+            fn extcodecopy_expands_before_access() {
+                exhausted(&[0x60, 1, 0x5f, 0x5f, 0x5f, 0x3c], 14, Memory);
+            }
+
+            #[test]
+            fn call_expansion_precedes_access() {
+                for op in [0xf4, 0xfa] {
+                    exhausted(&[0x60, 1, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, op], 15, Memory);
+                    exhausted(&[0x60, 1, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, op], 16, Basic);
+                }
+                exhausted(
+                    &[0x60, 1, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0xf2],
+                    17,
+                    Memory,
+                );
+            }
+
+            #[test]
+            fn creation_word_then_expansion_then_base_charge() {
+                for (code, prefix) in [
+                    (&[0x60, 1, 0x5f, 0x5f, 0xf0][..], 7),
+                    (&[0x5f, 0x60, 1, 0x5f, 0x5f, 0xf5][..], 9),
+                ] {
+                    exhausted(code, prefix + 1, Basic);
+                    exhausted(code, prefix + 2, Memory);
+                    exhausted(code, prefix + 4, Memory);
+                    exhausted(code, prefix + 5, Basic);
+                }
+            }
+
+            #[test]
+            fn push1() {
+                exhausted(&[0x60, 0x01], 2, Basic);
+            }
+            #[test]
+            fn add() {
+                exhausted(&[0x5f, 0x5f, 0x01], 6, Basic);
+            }
+            #[test]
+            fn jumpdest() {
+                exhausted(&[0x5f, 0x5b], 2, Basic);
+            }
+            #[test]
+            fn pop() {
+                exhausted(&[0x5f, 0x50], 3, Basic);
+            }
+            #[test]
+            fn sload_cold() {
+                exhausted(&[0x5f, 0x54], 2101, Basic);
+            }
+            #[test]
+            fn sstore_sentry() {
+                exhausted(&[0x5f, 0x5f, 0x55], 2304, ReentrancySentry);
+            }
+            #[test]
+            fn sstore_cold() {
+                exhausted(&[0x60, 0x01, 0x5f, 0x55], 22104, Basic);
+            }
+            #[test]
+            fn tstore() {
+                exhausted(&[0x5f, 0x5f, 0x5d], 103, Basic);
+            }
+            #[test]
+            fn log_base() {
+                exhausted(&[0x5f, 0x5f, 0xa0], 378, Basic);
+            }
+            #[test]
+            fn mload_base() {
+                exhausted(&[0x5f, 0x51], 4, Basic);
+            }
+            #[test]
+            fn mload_expand() {
+                exhausted(&[0x5f, 0x51], 7, Memory);
+            }
+            #[test]
+            fn mstore_expand() {
+                exhausted(&[0x5f, 0x5f, 0x52], 9, Memory);
+            }
+            #[test]
+            fn mstore8_expand() {
+                exhausted(&[0x5f, 0x5f, 0x53], 9, Memory);
+            }
+            #[test]
+            fn return_expand() {
+                exhausted(&[0x60, 0x01, 0x5f, 0xf3], 7, Memory);
+            }
+            #[test]
+            fn revert_expand() {
+                exhausted(&[0x60, 0x01, 0x5f, 0xfd], 7, Memory);
+            }
+            #[test]
+            fn copy_word() {
+                exhausted(&[0x60, 0x01, 0x5f, 0x5f, 0x37], 12, Basic);
+            }
+            #[test]
+            fn copy_expand() {
+                exhausted(&[0x60, 0x01, 0x5f, 0x5f, 0x37], 15, Memory);
+            }
+            #[test]
+            fn mcopy_expand() {
+                exhausted(&[0x60, 0x01, 0x5f, 0x5f, 0x5e], 15, Memory);
+            }
+            #[test]
+            fn log_expand() {
+                exhausted(&[0x60, 0x01, 0x5f, 0xa0], 388, Memory);
+            }
+            #[test]
+            fn call_expand() {
+                exhausted(
+                    &[0x60, 0x01, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0xf1],
+                    17,
+                    Memory,
+                );
+            }
+            #[test]
+            fn after_store() {
+                exhausted(&[0x60, 0x01, 0x5f, 0x55, 0x60, 0x02], 22107, Basic);
+            }
+        }
+
         #[test]
         fn dispatch_reserved_low_byte() {
             check_opcode_failure(&[0xc], SpecId::CANCUN, HaltReason::OpcodeNotFound);

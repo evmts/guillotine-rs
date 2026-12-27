@@ -426,6 +426,63 @@ mod tests {
     }
 
     #[test]
+    fn halt_budget_push1() {
+        assert_halt_budget(&[0x60, 0x01], 2, 7);
+    }
+    #[test]
+    fn halt_budget_sload_cold() {
+        assert_halt_budget(&[0x5f, 0x54], 2101, 7);
+    }
+    #[test]
+    fn halt_budget_sstore_sentry() {
+        assert_halt_budget(&[0x5f, 0x5f, 0x55], 2304, 9);
+    }
+    #[test]
+    fn halt_budget_sstore_cold() {
+        assert_halt_budget(&[0x60, 0x01, 0x5f, 0x55], 22104, 7);
+    }
+    #[test]
+    fn halt_budget_mload_base() {
+        assert_halt_budget(&[0x5f, 0x51], 4, 7);
+    }
+    #[test]
+    fn halt_budget_mload_expand() {
+        assert_halt_budget(&[0x5f, 0x51], 7, 8);
+    }
+    #[test]
+    fn halt_budget_return_expand() {
+        assert_halt_budget(&[0x60, 0x01, 0x5f, 0xf3], 7, 8);
+    }
+    #[test]
+    fn halt_budget_revert_expand() {
+        assert_halt_budget(&[0x60, 0x01, 0x5f, 0xfd], 7, 8);
+    }
+    #[test]
+    fn halt_budget_copy_word() {
+        assert_halt_budget(&[0x60, 0x01, 0x5f, 0x5f, 0x37], 12, 7);
+    }
+    #[test]
+    fn halt_budget_mcopy_expand() {
+        assert_halt_budget(&[0x60, 0x01, 0x5f, 0x5f, 0x5e], 15, 8);
+    }
+    #[test]
+    fn halt_budget_log_expand() {
+        assert_halt_budget(&[0x60, 0x01, 0x5f, 0xa0], 388, 8);
+    }
+    #[test]
+    fn halt_budget_call_expand() {
+        assert_halt_budget(
+            &[0x60, 0x01, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0xf1],
+            17,
+            8,
+        );
+    }
+    #[test]
+    fn halt_budget_after_store() {
+        assert_halt_budget(&[0x60, 0x01, 0x5f, 0x55, 0x60, 0x02], 22107, 7);
+    }
+
+    #[test]
     fn halt_invalid() {
         assert_halt_tag(&[0xfe], 1);
     }

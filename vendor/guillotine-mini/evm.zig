@@ -805,6 +805,9 @@ pub fn Evm(comptime config: EvmConfig) type {
                 const fault = &self.frames.items[self.frames.items.len - 1];
                 const op = fault.getCurrentOpcode() orelse return failed;
                 failed.halt = switch (err) {
+                    error.OutOfGas => .basic_out_of_gas,
+                    error.MemoryOutOfGas => .memory_out_of_gas,
+                    error.SstoreSentryOutOfGas => .sstore_sentry_out_of_gas,
                     error.OpcodeNotFound => .opcode_not_found,
                     error.InvalidOpcode => CallResult.Halt.invalidOpcode(op, fault.gas_remaining),
                     error.InvalidJump => .invalid_jump,

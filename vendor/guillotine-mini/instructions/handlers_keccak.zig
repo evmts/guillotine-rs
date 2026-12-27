@@ -52,7 +52,7 @@ pub fn Handlers(FrameType: type) type {
                 // Charge memory expansion to cover [offset, offset+size)
                 const end_addr = @as(u64, offset_u32) + @as(u64, size_u32);
                 const mem_cost = frame.memoryExpansionCost(end_addr);
-                try frame.consumeGas(mem_cost);
+                try frame.consumeMemoryGas(mem_cost);
                 const aligned_size = wordAlignedSize(end_addr);
                 if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
 

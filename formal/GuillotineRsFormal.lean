@@ -1109,4 +1109,51 @@ theorem inactive_no_refund (budget spent cost : Nat) (h : spent ≤ budget) :
   unfold inactiveTag
   split <;> omega
 
+/-- A charge before expansion (base or copying), then expansion, then
+    a possible final charge such as account access or contract creation.
+    Zero indicates all three charges fit. -/
+def chargeTag (budget pre expansion post : Nat) : Nat :=
+  if budget < pre then 7
+  else if budget - pre < expansion then 8
+  else if budget - pre - expansion < post then 7
+  else 0
+
+theorem expansion_exact_interval (budget pre expansion post : Nat) :
+    chargeTag budget pre expansion post = 8 ↔
+      pre ≤ budget ∧ budget < pre + expansion := by
+  unfold chargeTag
+  split
+  · omega
+  · split
+    · omega
+    · split <;> omega
+
+theorem charge_success_equivalent (budget pre expansion post : Nat) :
+    chargeTag budget pre expansion post = 0 ↔ pre + expansion + post ≤ budget := by
+  unfold chargeTag
+  split
+  · omega
+  · split
+    · omega
+    · split <;> omega
+
+theorem expansion_no_double_charge (budget pre expansion post : Nat)
+    (ok : chargeTag budget pre expansion post = 0) :
+    budget - pre - expansion - post + (pre + expansion + post) = budget := by
+  have h := (charge_success_equivalent budget pre expansion post).mp ok
+  omega
+
+/-- SSTORE after stack validation, Istanbul and later. The stipend check
+    precedes the ordinary charge even if the ordinary charge would fit. -/
+def storeTag (budget cost : Nat) : Nat :=
+  if budget ≤ 2300 then 9 else if budget < cost then 7 else 0
+
+theorem sentry_after_prefix (budget spent cost : Nat) (h : spent ≤ budget) :
+    (storeTag (budget - spent) cost = 9 ↔ budget ≤ spent + 2300) ∧
+    (storeTag (budget - spent) cost = 0 ↔ spent + 2300 < budget ∧ spent + cost ≤ budget) := by
+  unfold storeTag
+  split
+  · omega
+  · split <;> omega
+
 end GuillotineRsFormal

@@ -77,7 +77,7 @@ pub fn Handlers(FrameType: type) type {
                 // Charge memory expansion for the return slice
                 const end_bytes = @as(u64, off) + @as(u64, len);
                 const mem_cost = frame.memoryExpansionCost(end_bytes);
-                try frame.consumeGas(mem_cost);
+                try frame.consumeMemoryGas(mem_cost);
                 const aligned_size = wordAlignedSize(end_bytes);
                 if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
 
@@ -109,7 +109,7 @@ pub fn Handlers(FrameType: type) type {
                 // Charge memory expansion for the revert slice
                 const end_bytes: u64 = @as(u64, off) + @as(u64, len);
                 const mem_cost = frame.memoryExpansionCost(end_bytes);
-                try frame.consumeGas(mem_cost);
+                try frame.consumeMemoryGas(mem_cost);
                 const aligned_size = wordAlignedSize(end_bytes);
                 if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
 

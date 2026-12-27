@@ -135,7 +135,11 @@ For outer calls, both methods return `ExecutionResult::Halt` for stack
 errors, invalid jump destinations, INVALID (0xfe), unknown instructions
 and instructions disabled on the selected fork. For a disabled instruction,
 a budget below the REVM instruction table cost yields basic out of gas
-before the activation check. With accounting, a halt consumes the full limit. Commit the nonce and fee changes just as
+before the activation check. For ordinary gas exhaustion the result is
+`OutOfGas(Basic)`, `OutOfGas(Memory)` on an unaffordable memory expansion,
+or `OutOfGas(ReentrancySentry)` for SSTORE with at most 2,300 gas left
+from Istanbul onward. With accounting, a halt consumes the full limit.
+Commit the nonce and fee changes just as
 for a revert. An explicit REVERT keeps its data and any remaining gas.
 
 Use REVM for delegated senders, authorization fee accounting,
@@ -214,12 +218,12 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 99 theorems across 2 modules, including inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 103 theorems across 2 modules, including charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
 | Differential tests | Halt reasons and fees, blob fees, random CLZ inputs, historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
-| Benchmarks | Fresh and reused ADD handles, paid INVALID, unknown and inactive instructions, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
+| Benchmarks | Fresh and reused ADD handles, paid INVALID, unknown and inactive instructions, three kinds of gas exhaustion, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
 
 The benchmark checks success, output bytes and logs against REVM before timing.
 Cold samples include cloning the database and constructing and dropping the adapter.

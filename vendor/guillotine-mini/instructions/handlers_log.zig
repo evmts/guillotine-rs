@@ -46,7 +46,7 @@ pub fn Handlers(FrameType: type) type {
             if (length_u32 > 0) {
                 const end_bytes: u64 = @as(u64, off_u32) + @as(u64, length_u32);
                 const mem_cost = frame.memoryExpansionCost(end_bytes);
-                try frame.consumeGas(mem_cost);
+                try frame.consumeMemoryGas(mem_cost);
                 const aligned = wordAlignedSize(end_bytes);
                 if (aligned > frame.memory_size) frame.memory_size = aligned;
             }

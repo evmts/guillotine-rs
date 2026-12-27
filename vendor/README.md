@@ -23,7 +23,8 @@
   accounts for the legacy CALL surcharge and journal their creation,
   preserve the outer call exit through `evm_completion_opcode` and
   `evm_halt_reason`, distinguish unassigned bytes from disabled instructions
-  and check static gas precedence on rejected instructions, zero-pad
+  check static gas precedence on rejected instructions, separate instruction,
+  memory expansion and SSTORE sentry gas failures, zero-pad
   incomplete PUSH operands in `bytecode.zig`,
   expose committed deletions through `evm_balance_account_deleted`,
   omit destroyed legacy touches using `evm_legacy_touch_survives`,

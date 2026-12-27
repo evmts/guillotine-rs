@@ -129,7 +129,8 @@ pub fn Handlers(FrameType: type) type {
             const dest = std.math.cast(u32, dest_offset) orelse return error.OutOfBounds;
             const len = std.math.cast(u32, length) orelse return error.OutOfBounds;
             const expansion = frame.memoryExpansionCost(@as(u64, dest) + len);
-            try frame.consumeGas(GasConstants.GasFastestStep +| expansion +| copyGasCost(len));
+            try frame.consumeGas(GasConstants.GasFastestStep +| copyGasCost(len));
+            try frame.consumeMemoryGas(expansion);
 
             const src = padded.suffix(source, offset);
             var i: u32 = 0;
@@ -208,23 +209,24 @@ pub fn Handlers(FrameType: type) type {
                 const size_u32 = std.math.cast(u32, size) orelse return error.OutOfBounds;
                 const copy_cost = copyGasCost(size_u32);
 
+                try frame.consumeGas(copy_cost);
+                const dest = std.math.cast(u32, dest_offset) orelse return error.OutOfBounds;
+                const len = size_u32;
+                const end = @as(u64, dest) + @as(u64, len);
+                const mem_cost = frame.memoryExpansionCost(end);
+                try frame.consumeMemoryGas(mem_cost);
+
                 // Gas cost: hardfork-aware
-                // Berlin+: cold/warm access (2600/100) + copy cost
-                // Tangerine Whistle-Berlin: 700 + copy cost (EIP-150)
-                // Pre-Tangerine Whistle: 20 + copy cost
+                // Berlin+: cold/warm access (2600/100)
+                // Tangerine Whistle-Berlin: 700 (EIP-150)
+                // Pre-Tangerine Whistle: 20
                 const base_access_cost: u64 = if (evm.hardfork.isAtLeast(.BERLIN))
                     try evm.accessAddress(ext_addr)
                 else if (evm.hardfork.isAtLeast(.TANGERINE_WHISTLE))
                     @as(u64, 700)
                 else
                     @as(u64, 20);
-                try frame.consumeGas(base_access_cost + copy_cost);
-
-                const dest = std.math.cast(u32, dest_offset) orelse return error.OutOfBounds;
-                const len = size_u32;
-                const end = @as(u64, dest) + @as(u64, len);
-                const mem_cost = frame.memoryExpansionCost(end);
-                try frame.consumeGas(mem_cost);
+                try frame.consumeGas(base_access_cost);
 
                 // Update memory size after charging for expansion
                 const aligned_ext = wordAlignedSize(end);
@@ -285,7 +287,8 @@ pub fn Handlers(FrameType: type) type {
             const end_bytes_ret: u64 = @as(u64, dest_off) + @as(u64, len);
             const mem_cost6 = frame.memoryExpansionCost(end_bytes_ret);
             const copy_cost = copyGasCost(len);
-            try frame.consumeGas(GasConstants.GasFastestStep +| mem_cost6 +| copy_cost);
+            try frame.consumeGas(GasConstants.GasFastestStep +| copy_cost);
+            try frame.consumeMemoryGas(mem_cost6);
 
             // Update memory size after charging for expansion
             const aligned_ret = wordAlignedSize(end_bytes_ret);

@@ -252,6 +252,15 @@ fn main() {
         );
         let unknown = address!("1000000000000000000000000000000000000004");
         let inactive = address!("1000000000000000000000000000000000000005");
+        let load = address!("1000000000000000000000000000000000000006");
+        let store = address!("1000000000000000000000000000000000000007");
+        for (address, code) in [(load, &[0x5f, 0x51][..]), (store, &[0x5f, 0x5f, 0x55][..])] {
+            funded.insert_account_info(
+                address,
+                AccountInfo::default()
+                    .with_code(Bytecode::new_legacy(Bytes::copy_from_slice(code))),
+            );
+        }
         for (address, byte) in [(unknown, 0x0c), (inactive, 0x1e)] {
             funded.insert_account_info(
                 address,
@@ -285,12 +294,26 @@ fn main() {
             .unwrap();
         let mut native = GuillotineMiniEvm::try_new(make()).unwrap();
         let mut oracle = make().build_mainnet();
-        for (address, native_label, revm_label) in [
-            (contract_stop, "paid_invalid", "revm_paid_invalid"),
-            (unknown, "paid_unknown", "revm_paid_unknown"),
-            (inactive, "paid_inactive", "revm_paid_inactive"),
+        for (address, gas_limit, native_label, revm_label) in [
+            (
+                contract_stop,
+                tx.gas_limit,
+                "paid_invalid",
+                "revm_paid_invalid",
+            ),
+            (unknown, tx.gas_limit, "paid_unknown", "revm_paid_unknown"),
+            (
+                inactive,
+                tx.gas_limit,
+                "paid_inactive",
+                "revm_paid_inactive",
+            ),
+            (load, 21_004, "paid_basic_oog", "revm_paid_basic_oog"),
+            (load, 21_007, "paid_memory_oog", "revm_paid_memory_oog"),
+            (store, 23_304, "paid_sentry_oog", "revm_paid_sentry_oog"),
         ] {
             let halt = TxEnv {
+                gas_limit,
                 kind: TxKind::Call(address),
                 ..tx.clone()
             };

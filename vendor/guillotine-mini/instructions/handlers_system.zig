@@ -67,19 +67,15 @@ pub fn Handlers(FrameType: type) type {
             const length = try frame.popStack();
 
             const len = std.math.cast(u32, length) orelse return error.OutOfBounds;
-            const gas_cost = frame.createGasCost(len);
-            try frame.consumeGas(gas_cost);
+            try frame.consumeGas(frame.initCodeGasCost(len));
+            const start: u32 = if (len == 0) 0 else std.math.cast(u32, offset) orelse return error.OutOfBounds;
+            const end_bytes = @as(u64, start) + len;
+            try frame.consumeMemoryGas(frame.memoryExpansionCost(end_bytes));
+            try frame.consumeGas(GasConstants.CreateGas);
 
-            // Read init code from memory
             var init_code: []const u8 = &.{};
-            if (length > 0 and length <= std.math.maxInt(u32)) {
-                const off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
-
-                // Check memory bounds and charge for expansion
-                const end_bytes = @as(u64, off) + @as(u64, len);
-                const mem_cost = frame.memoryExpansionCost(end_bytes);
-                try frame.consumeGas(mem_cost);
-
+            if (len > 0) {
+                const off = start;
                 // Update logical memory size
                 const aligned = wordAlignedSize(end_bytes);
                 if (aligned > frame.memory_size) frame.memory_size = aligned;
@@ -184,11 +180,11 @@ pub fn Handlers(FrameType: type) type {
             const max_end = @max(in_end, out_end);
             if (max_end > 0) {
                 const mem_cost = frame.memoryExpansionCost(max_end);
-                gas_cost = gas_cost +| mem_cost;
+                try frame.consumeMemoryGas(mem_cost);
             }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
-            // Python: gas = min(gas, max_message_call_gas(gas_left - memory_cost - extra_gas))
+            // Python: gas = min(gas, max_message_call_gas(gas_left_after_expansion - extra_gas))
             // We simulate the post-charge state to calculate max forwardable gas
             const gas_limit = if (gas > std.math.maxInt(u64)) std.math.maxInt(u64) else @as(u64, @intCast(gas));
             const remaining_gas_before_charge = @as(u64, @intCast(@max(frame.gas_remaining, 0)));
@@ -322,7 +318,7 @@ pub fn Handlers(FrameType: type) type {
             const max_end = @max(in_end, out_end);
             if (max_end > 0) {
                 const mem_cost = frame.memoryExpansionCost(max_end);
-                gas_cost = gas_cost +| mem_cost;
+                try frame.consumeMemoryGas(mem_cost);
             }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
@@ -453,7 +449,7 @@ pub fn Handlers(FrameType: type) type {
             const max_end = @max(in_end, out_end);
             if (max_end > 0) {
                 const mem_cost = frame.memoryExpansionCost(max_end);
-                gas_cost = gas_cost +| mem_cost;
+                try frame.consumeMemoryGas(mem_cost);
             }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
@@ -577,7 +573,7 @@ pub fn Handlers(FrameType: type) type {
             const max_end = @max(in_end, out_end);
             if (max_end > 0) {
                 const mem_cost = frame.memoryExpansionCost(max_end);
-                call_gas_cost = call_gas_cost +| mem_cost;
+                try frame.consumeMemoryGas(mem_cost);
             }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
@@ -684,19 +680,15 @@ pub fn Handlers(FrameType: type) type {
             const salt = try frame.popStack();
 
             const len = std.math.cast(u32, length) orelse return error.OutOfBounds;
-            const gas_cost = frame.create2GasCost(len);
-            try frame.consumeGas(gas_cost);
+            try frame.consumeGas(frame.initCodeGasCost(len));
+            const start: u32 = if (len == 0) 0 else std.math.cast(u32, offset) orelse return error.OutOfBounds;
+            const end_bytes = @as(u64, start) + len;
+            try frame.consumeMemoryGas(frame.memoryExpansionCost(end_bytes));
+            try frame.consumeGas(GasConstants.CreateGas + wordCount(len) * GasConstants.Keccak256WordGas);
 
-            // Read init code from memory
             var init_code: []const u8 = &.{};
-            if (length > 0 and length <= std.math.maxInt(u32)) {
-                const off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
-
-                // Check memory bounds and charge for expansion
-                const end_bytes = @as(u64, off) + @as(u64, len);
-                const mem_cost = frame.memoryExpansionCost(end_bytes);
-                try frame.consumeGas(mem_cost);
-
+            if (len > 0) {
+                const off = start;
                 // Update logical memory size
                 const aligned = wordAlignedSize(end_bytes);
                 if (aligned > frame.memory_size) frame.memory_size = aligned;

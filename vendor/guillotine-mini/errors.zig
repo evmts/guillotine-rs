@@ -2,6 +2,8 @@
 pub const CallError = error{
     InvalidJump,
     OutOfGas,
+    MemoryOutOfGas,
+    SstoreSentryOutOfGas,
     StackUnderflow,
     StackOverflow,
     ContractNotFound,

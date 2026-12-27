@@ -208,6 +208,15 @@ pub fn Frame(comptime config: EvmConfig) type {
             self.gas_remaining -= @intCast(amount);
         }
 
+        /// REVM distinguishes failed memory expansion from an instruction
+        /// whose base or per-word charge already exceeded the budget.
+        pub fn consumeMemoryGas(self: *Self, amount: u64) EvmError!void {
+            self.consumeGas(amount) catch |err| switch (err) {
+                error.OutOfGas => return error.MemoryOutOfGas,
+                else => return err,
+            };
+        }
+
         /// Calculate memory expansion cost
         /// The total memory cost for n words is: 3n + n²/512, where a word is 32 bytes.
         pub fn memoryExpansionCost(self: *const Self, end_bytes: u64) u64 {
@@ -280,35 +289,11 @@ pub fn Frame(comptime config: EvmConfig) type {
             return GasConstants.SelfdestructRefundGas; // Pre-London: 24,000 refund
         }
 
-        /// Calculate CREATE gas cost (EIP-3860 aware)
-        pub fn createGasCost(self: *const Self, init_code_size: u32) u64 {
-            var gas_cost: u64 = GasConstants.CreateGas; // Base 32,000 gas
-
-            if (self.hardfork.isAtLeast(.SHANGHAI)) {
-                @branchHint(.likely);
-                const word_count = wordCount(@as(u64, init_code_size));
-                gas_cost += word_count * GasConstants.InitcodeWordGas;
-            }
-
-            return gas_cost;
-        }
-
-        /// Calculate CREATE2 gas cost (EIP-3860 aware)
-        pub fn create2GasCost(self: *const Self, init_code_size: u32) u64 {
-            var gas_cost: u64 = GasConstants.CreateGas; // Base 32,000 gas
-
-            // Keccak256 hash cost for hashing init_code (per-word only, no base cost)
-            // According to the reference implementation, CREATE2 only charges per-word cost
-            const init_code_word_count = wordCount(@as(u64, init_code_size));
-            gas_cost += init_code_word_count * GasConstants.Keccak256WordGas;
-
-            if (self.hardfork.isAtLeast(.SHANGHAI)) {
-                // Additional init code word cost (EIP-3860)
-                @branchHint(.likely);
-                gas_cost += init_code_word_count * GasConstants.InitcodeWordGas;
-            }
-
-            return gas_cost;
+        /// Both CREATE instructions charge EIP-3860 before memory
+        /// expansion. The creation cost itself comes after expansion.
+        pub fn initCodeGasCost(self: *const Self, init_code_size: u32) u64 {
+            if (self.hardfork.isBefore(.SHANGHAI)) return 0;
+            return wordCount(init_code_size) * GasConstants.InitcodeWordGas;
         }
 
         /// Calculate KECCAK256 gas cost (replaces manual calculation)

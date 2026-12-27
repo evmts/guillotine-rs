@@ -15,7 +15,7 @@ fn wordAlignedSize(byte_size: u64) u64 {
 
 /// Helper function to calculate copy gas cost (3 gas per word)
 fn copyGasCost(size_bytes: u32) u64 {
-    const words = (size_bytes + 31) / 32;
+    const words = (@as(u64, size_bytes) + 31) / 32;
     return @as(u64, words) * 3;
 }
 
@@ -26,13 +26,14 @@ pub fn Handlers(FrameType: type) type {
     return struct {
         /// MLOAD opcode (0x51) - Load word from memory
         pub fn mload(frame: *FrameType) FrameType.EvmError!void {
+            try frame.consumeGas(GasConstants.GasFastestStep);
             const offset = try frame.popStack();
             const off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
 
-            // Charge base + memory expansion for reading 32 bytes
+            // Charge memory expansion for reading 32 bytes
             const end_bytes: u64 = @as(u64, off) + 32;
             const mem_cost = frame.memoryExpansionCost(end_bytes);
-            try frame.consumeGas(GasConstants.GasFastestStep +| mem_cost);
+            try frame.consumeMemoryGas(mem_cost);
             const aligned_size = wordAlignedSize(end_bytes);
             const aligned_size_u32 = std.math.cast(u32, aligned_size) orelse return error.OutOfBounds;
             if (aligned_size_u32 > frame.memory_size) frame.memory_size = aligned_size_u32;
@@ -51,15 +52,16 @@ pub fn Handlers(FrameType: type) type {
 
         /// MSTORE opcode (0x52) - Save word to memory
         pub fn mstore(frame: *FrameType) FrameType.EvmError!void {
+            try frame.consumeGas(GasConstants.GasFastestStep);
             const offset = try frame.popStack();
             const value = try frame.popStack();
 
             const off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
 
-            // Charge base + memory expansion for writing 32 bytes
+            // Charge memory expansion for writing 32 bytes
             const end_bytes: u64 = @as(u64, off) + 32;
             const mem_cost = frame.memoryExpansionCost(end_bytes);
-            try frame.consumeGas(GasConstants.GasFastestStep +| mem_cost);
+            try frame.consumeMemoryGas(mem_cost);
 
             // Write word to memory
             var idx: u32 = 0;
@@ -73,13 +75,14 @@ pub fn Handlers(FrameType: type) type {
 
         /// MSTORE8 opcode (0x53) - Save byte to memory
         pub fn mstore8(frame: *FrameType) FrameType.EvmError!void {
+            try frame.consumeGas(GasConstants.GasFastestStep);
             const offset = try frame.popStack();
             const value = try frame.popStack();
 
             const off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
             const end_bytes: u64 = @as(u64, off) + 1;
             const mem_cost = frame.memoryExpansionCost(end_bytes);
-            try frame.consumeGas(GasConstants.GasFastestStep +| mem_cost);
+            try frame.consumeMemoryGas(mem_cost);
             const byte_value = @as(u8, @truncate(value));
             try frame.writeMemory(off, byte_value);
             frame.pc += 1;
@@ -134,9 +137,8 @@ pub fn Handlers(FrameType: type) type {
             else
                 std.math.maxInt(u64); // Huge value that will trigger OutOfGas
 
-            // Use saturating arithmetic to prevent overflow when adding gas costs
-            const total_gas = GasConstants.GasFastestStep +| mem_cost +| copy_cost;
-            try frame.consumeGas(total_gas);
+            try frame.consumeGas(GasConstants.GasFastestStep +| copy_cost);
+            try frame.consumeMemoryGas(mem_cost);
 
             // Fast path: zero length - gas charged but no copy needed
             if (len == 0) {
