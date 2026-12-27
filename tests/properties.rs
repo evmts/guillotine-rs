@@ -194,7 +194,7 @@ proptest! {
     #[test]
     fn origin_uses_the_current_sender_after_reset(
         first in any::<[u8; 20]>(),
-        second in any::<[u8; 20]>(),
+        intervening in prop::collection::vec(any::<[u8; 20]>(), 1..8),
         spec in prop::sample::select(vec![SpecId::FRONTIER, SpecId::ISTANBUL, SpecId::BERLIN, SpecId::CANCUN, SpecId::OSAKA])
     ) {
         let target = address!("1000000000000000000000000000000000000000");
@@ -205,7 +205,8 @@ proptest! {
         let ctx = Context::mainnet().modify_cfg_chained(|cfg| cfg.spec = spec).with_db(db);
         let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
 
-        for bytes in [first, second] {
+        // Revisit the initial sender after a generated history on the same handle.
+        for bytes in std::iter::once(first).chain(intervening).chain([first]) {
             let tx = TxEnv::builder()
                 .caller(address_from_bytes(&bytes))
                 .kind(TxKind::Call(target))

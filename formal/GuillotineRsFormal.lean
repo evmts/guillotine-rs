@@ -520,6 +520,19 @@ theorem evmReset_tx_isolation {α : Type} (exec : ExecutionState → α)
     exec (evmReset s₁) = exec (evmReset s₂) := by
   rw [evmReset_non_interference s₁ s₂ h]
 
+/-- Reusing a handle for any finite history of hardfork-preserving steps
+    cannot change the result of a deterministic observation after the next reset. -/
+theorem evmReset_trace_isolation {α β : Type}
+    (step : ExecutionState → α → ExecutionState)
+    (preserves : ∀ state event, (step state event).hardfork = state.hardfork)
+    (observe : ExecutionState → β) (s : ExecutionState) (history : List α) :
+    observe (evmReset (history.foldl step s)) = observe (evmReset s) := by
+  apply evmReset_tx_isolation
+  induction history generalizing s with
+  | nil => rfl
+  | cons event tail ih =>
+    exact (ih (step s event)).trans (preserves s event)
+
 /-! ## Section 3: EIP-2930 Access-List & EIP-4844 Blob-Hash Bounds -/
 
 /-- A single REVM `AccessListItem` (`address` + list of 32-byte `storage_keys`). -/
