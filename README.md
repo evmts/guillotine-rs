@@ -130,6 +130,13 @@ Commit its state even on a revert to apply the fee and nonce. A rejected
 transaction returns an error without a state diff. The original
 `transact` method still takes an execution-only budget.
 
+When sender code is absent from the account record and the code hash is
+nonempty, the adapter asks the database for the code before checking the
+nonce. A failed lookup returns `EVMError::Database`. With EIP-3607 enabled,
+ordinary contract senders return
+`EVMError::Transaction(InvalidTransaction::RejectCallerWithCode)`.
+The adapter still requires a sender without code when EIP-3607 is disabled.
+
 From Cancun, `transact_with_accounting` also accepts EIP-4844 calls. Set
 the block blob price and, when needed, `cfg.max_blobs_per_tx`. Supply a
 priority fee, versioned hashes and a blob fee cap. The sender must cover
@@ -227,12 +234,12 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 111 theorems across 2 modules, including deployment checks, return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 115 theorems across 2 modules, including sender validation, deployment checks, return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
 | Differential tests | Halt reasons and fees, blob fees, random CLZ inputs, historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
-| Benchmarks | Fresh and reused ADD handles, paid rejected deployments, INVALID, unknown and inactive instructions, three kinds of gas exhaustion, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
+| Benchmarks | Fresh and reused ADD handles, contract sender rejection, paid rejected deployments, INVALID, unknown and inactive instructions, three kinds of gas exhaustion, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
 
 The benchmark checks success, output bytes and logs against REVM before timing.
 Cold samples include cloning the database and constructing and dropping the adapter.

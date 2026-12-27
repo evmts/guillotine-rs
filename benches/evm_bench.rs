@@ -299,6 +299,28 @@ fn main() {
             .unwrap();
         let mut native = GuillotineMiniEvm::try_new(make()).unwrap();
         let mut oracle = make().build_mainnet();
+        let bad_sender = TxEnv {
+            caller: load,
+            ..tx.clone()
+        };
+        let err = native
+            .transact_with_accounting(bad_sender.clone())
+            .unwrap_err();
+        assert_eq!(err, oracle.transact(bad_sender.clone()).unwrap_err());
+        assert!(matches!(
+            err,
+            revm::context::result::EVMError::Transaction(
+                revm::context::result::InvalidTransaction::RejectCallerWithCode
+            )
+        ));
+        results.push(run_bench("contract_sender", iters, || {
+            native
+                .transact_with_accounting(black_box(bad_sender.clone()))
+                .unwrap_err()
+        }));
+        results.push(run_bench("revm_contract_sender", iters, || {
+            oracle.transact(black_box(bad_sender.clone())).unwrap_err()
+        }));
         for (address, gas_limit, native_label, revm_label) in [
             (
                 contract_stop,

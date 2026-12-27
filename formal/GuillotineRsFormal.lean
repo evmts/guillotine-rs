@@ -1222,4 +1222,52 @@ theorem deposit_success_iff (homestead spurious london : Bool) (code : List UInt
   unfold depositHaltTag depositResult
   cases homestead <;> cases spurious <;> cases london <;> simp <;> split <;> simp_all <;> grind
 
+/-- Sender validation after the basic account read. A missing result
+    from a required lookup models a database error. -/
+inductive SenderCode where
+  | empty | ordinary | delegated
+  deriving DecidableEq
+
+inductive SenderDecision where
+  | database | rejectCode | nonce | unsupported | accept
+  deriving DecidableEq
+
+def resolveSender (inlineCode : Option SenderCode) (emptyHash : Bool)
+    (lookup : Option SenderCode) : Option SenderCode :=
+  match inlineCode with
+  | some code => some code
+  | none => if emptyHash then some .empty else lookup
+
+def senderDecision (code : Option SenderCode) (emptyHash checkCode checkNonce : Bool)
+    (tx state : Nat) : SenderDecision :=
+  match code with
+  | none => .database
+  | some kind =>
+    if checkCode = true ∧ kind = .ordinary then .rejectCode
+    else if checkNonce = true ∧ tx ≠ state then .nonce
+    else if emptyHash = true ∧ kind = .empty then .accept
+    else .unsupported
+
+theorem sender_lookup_independence (inlineCode : Option SenderCode) (emptyHash : Bool)
+    (a b : Option SenderCode) (skip : inlineCode ≠ none ∨ emptyHash = true) :
+    resolveSender inlineCode emptyHash a = resolveSender inlineCode emptyHash b := by
+  cases inlineCode <;> simp_all [resolveSender]
+
+theorem sender_lookup_failure (checkCode checkNonce : Bool) (tx state : Nat) :
+    senderDecision (resolveSender none false none) false checkCode checkNonce tx state = .database := by
+  rfl
+
+theorem sender_code_before_nonce (emptyHash checkNonce : Bool) (tx state : Nat) :
+    senderDecision (some .ordinary) emptyHash true checkNonce tx state = .rejectCode := by
+  simp [senderDecision]
+
+theorem sender_admission (code : Option SenderCode) (emptyHash checkCode checkNonce : Bool)
+    (tx state : Nat) :
+    senderDecision code emptyHash checkCode checkNonce tx state = .accept ↔
+      code = some .empty ∧ emptyHash = true ∧ (checkNonce = true → tx = state) := by
+  cases code with
+  | none => simp [senderDecision]
+  | some kind =>
+    cases kind <;> simp [senderDecision] <;> grind
+
 end GuillotineRsFormal

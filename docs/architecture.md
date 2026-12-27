@@ -97,6 +97,15 @@ The context transaction is restored immediately after validation.
 Calls start with the next nonce. Creation passes the original nonce to the
 native constructor path so the address derivation and increment happen once.
 
+Sender validation uses the account record directly when code is inline or
+the code hash is empty. Otherwise it calls `code_by_hash` before validating
+the nonce. Database errors propagate unchanged. REVM checks EIP-3607 before
+the nonce and reports `RejectCallerWithCode` for ordinary contract senders.
+After those checks the adapter rejects delegated senders, any remaining
+nonempty code and inconsistent nonempty hashes. These adapter limits return
+`EVMError::Custom`. Rejection precedes prepayment and does not warm the
+account in the context journal.
+
 The sender balance after prepayment replaces the eager seed before execution.
 Empty code and STOP can succeed with zero remaining gas. On failure the
 frame rolls back while the fee and consumed nonce survive. On success even

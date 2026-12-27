@@ -11,7 +11,7 @@ use revm::{
     handler::{post_execution, pre_execution, validation},
     interpreter::{Gas, InitialAndFloorGas},
     primitives::{hardfork::SpecId, U256},
-    state::Account,
+    state::{Account, AccountInfo},
 };
 
 impl<BLOCK, CFG, DB, JOURNAL, CHAIN>
@@ -35,8 +35,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns REVM header, transaction or database errors. Unsupported envelopes,
-    /// delegated senders and adapter errors use [EVMError::Custom].
+    /// Returns REVM header, transaction or database errors. An ordinary
+    /// contract sender fails EIP-3607 with [InvalidTransaction::RejectCallerWithCode].
+    /// Unsupported envelopes, delegated senders and adapter errors use [EVMError::Custom].
     pub fn transact_with_accounting(
         &mut self,
         mut tx: TxEnv,
@@ -58,21 +59,10 @@ where
         let initial =
             validation::validate_initial_tx_gas(&tx, spec, self.ctx.cfg.is_eip7623_disabled())?;
         let caller = tx.caller;
-        let mut sender = self
-            .ctx
-            .journaled_state
-            .db_mut()
-            .basic(caller)?
-            .unwrap_or_default();
-        if !sender.is_empty_code_hash() || sender.code.as_ref().is_some_and(|c| !c.is_empty()) {
-            return Err(EVMError::Custom(
-                "accounting requires a sender without code".into(),
-            ));
-        }
-        pre_execution::validate_account_nonce_and_code(
-            &mut sender,
-            tx.nonce,
-            false,
+        let mut sender = validate_sender(
+            self.ctx.journaled_state.db_mut(),
+            &tx,
+            self.ctx.cfg.is_eip3607_disabled(),
             self.ctx.cfg.is_nonce_check_disabled(),
         )?;
         let next = sender
@@ -133,6 +123,34 @@ where
         miner.mark_touch();
         Ok(out)
     }
+}
+
+fn validate_sender<DB: Database>(
+    db: &mut DB,
+    tx: &TxEnv,
+    disable_eip3607: bool,
+    disable_nonce_check: bool,
+) -> Result<AccountInfo, EVMError<DB::Error>> {
+    let mut sender = db.basic(tx.caller)?.unwrap_or_default();
+    // Mirror REVM's load_account_code without warming the caller or
+    // modifying the journal when validation fails.
+    if sender.code.is_none() && !sender.is_empty_code_hash() {
+        sender.code = Some(db.code_by_hash(sender.code_hash)?);
+    }
+    pre_execution::validate_account_nonce_and_code(
+        &mut sender,
+        tx.nonce,
+        disable_eip3607,
+        disable_nonce_check,
+    )?;
+    // REVM permits delegation and optionally skips EIP-3607. The adapter
+    // still requires a code-free sender, even for inconsistent DB entries.
+    if !sender.is_empty_code_hash() || sender.code.as_ref().is_some_and(|c| !c.is_empty()) {
+        return Err(EVMError::Custom(
+            "accounting requires a sender without code".into(),
+        ));
+    }
+    Ok(sender)
 }
 
 fn check_envelope(tx: &TxEnv) -> Result<(), &'static str> {
@@ -210,6 +228,121 @@ mod tests {
         context::result::{Output, SuccessReason},
         primitives::{Bytes, B256},
     };
+
+    mod sender_checks {
+        use super::*;
+        use revm::{database::InMemoryDB, primitives::Address, state::Bytecode};
+
+        fn check(
+            info: AccountInfo,
+            nonce: u64,
+            skip_code: bool,
+            skip_nonce: bool,
+        ) -> Result<AccountInfo, EVMError<std::convert::Infallible>> {
+            let mut db = InMemoryDB::default();
+            let tx = TxEnv {
+                nonce,
+                ..Default::default()
+            };
+            db.insert_account_info(tx.caller, info);
+            validate_sender(&mut db, &tx, skip_code, skip_nonce)
+        }
+
+        fn contract() -> AccountInfo {
+            AccountInfo::default().with_code(Bytecode::new_legacy(Bytes::from_static(&[0])))
+        }
+
+        #[test]
+        fn absent_sender_has_zero_nonce() {
+            let mut db = InMemoryDB::default();
+            let result = validate_sender(&mut db, &TxEnv::default(), false, false).unwrap();
+            assert_eq!(result, AccountInfo::default());
+        }
+
+        #[test]
+        fn empty_hash_needs_no_code_materialization() {
+            let info = AccountInfo {
+                code: None,
+                ..Default::default()
+            };
+            assert!(check(info, 0, false, false).unwrap().code.is_none());
+        }
+
+        #[test]
+        fn disabled_nonce_check_preserves_state_nonce_and_balance() {
+            let info = AccountInfo {
+                nonce: 4,
+                balance: U256::from(44),
+                ..Default::default()
+            };
+            assert_eq!(check(info.clone(), 1, false, true).unwrap(), info);
+        }
+
+        #[test]
+        fn disabled_nonce_check_does_not_skip_code_rule() {
+            assert_eq!(
+                check(contract(), 7, false, true).unwrap_err(),
+                EVMError::Transaction(InvalidTransaction::RejectCallerWithCode)
+            );
+        }
+
+        #[test]
+        fn disabled_code_rule_does_not_enable_contract_senders() {
+            assert!(matches!(
+                check(contract(), 0, true, false),
+                Err(EVMError::Custom(_))
+            ));
+        }
+
+        #[test]
+        fn nonce_still_checked_when_code_rule_disabled() {
+            assert_eq!(
+                check(contract(), 1, true, false).unwrap_err(),
+                EVMError::Transaction(InvalidTransaction::NonceTooHigh { tx: 1, state: 0 })
+            );
+        }
+
+        #[test]
+        fn delegate_nonce_error_precedes_adapter_limit() {
+            let mut info = AccountInfo::default().with_code(Bytecode::new_eip7702(Address::ZERO));
+            info.nonce = 5;
+            assert_eq!(
+                check(info, 4, false, false).unwrap_err(),
+                EVMError::Transaction(InvalidTransaction::NonceTooLow { tx: 4, state: 5 })
+            );
+        }
+
+        #[test]
+        fn delegation_marker_does_not_bypass_adapter_limit() {
+            let info = AccountInfo::default().with_code(Bytecode::new_eip7702(Address::ZERO));
+            assert!(matches!(
+                check(info, 0, true, true),
+                Err(EVMError::Custom(_))
+            ));
+        }
+
+        #[test]
+        fn missing_nonempty_hash_cannot_authorize_a_sender() {
+            let info = AccountInfo::default().with_code_hash(B256::repeat_byte(1));
+            assert!(matches!(
+                check(info, 0, false, false),
+                Err(EVMError::Custom(_))
+            ));
+        }
+
+        #[test]
+        fn empty_inline_code_does_not_clear_nonempty_hash() {
+            let info = AccountInfo {
+                code_hash: B256::repeat_byte(1),
+                code: Some(Bytecode::default()),
+                ..Default::default()
+            };
+            assert!(matches!(
+                check(info, 0, false, false),
+                Err(EVMError::Custom(_))
+            ));
+        }
+    }
 
     fn result(used: u64, refund: u64) -> ExecutionResult {
         ExecutionResult::Success {

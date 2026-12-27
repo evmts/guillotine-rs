@@ -2480,6 +2480,239 @@ mod transaction_accounting {
         actual
     }
 
+    mod sender_validation {
+        use super::*;
+        use revm::context::result::{EVMError, InvalidTransaction};
+
+        fn setup(code: Bytecode, detached: bool, fail: FailMode) -> FaultyDb {
+            let mut inner = database(&[0]);
+            let mut info = inner.basic(OWNER).unwrap().unwrap().with_code(code);
+            if detached {
+                inner
+                    .cache
+                    .contracts
+                    .insert(info.code_hash, info.code.take().unwrap());
+            }
+            inner.insert_account_info(OWNER, info);
+            FaultyDb {
+                inner,
+                fail,
+                reads: Vec::new(),
+            }
+        }
+
+        fn rejected(
+            tx: TxEnv,
+            code: Bytecode,
+            detached: bool,
+            fail: FailMode,
+        ) -> EVMError<TestDbError> {
+            let make = || {
+                Context::mainnet()
+                    .modify_cfg_chained(|cfg| cfg.spec = SpecId::PRAGUE)
+                    .with_db(setup(code.clone(), detached, fail))
+            };
+            let expected = make().build_mainnet().transact(tx.clone()).unwrap_err();
+            let mut evm = GuillotineMiniEvm::try_new(make()).unwrap();
+            let original = evm.ctx.tx.clone();
+            let actual = evm.transact_with_accounting(tx).unwrap_err();
+            assert_eq!(actual, expected);
+            assert_eq!(evm.ctx.tx, original);
+            evm.ctx.journaled_state.database = setup(Bytecode::default(), false, FailMode::None);
+            let retry = evm.transact_with_accounting(call()).unwrap();
+            assert!(retry.result.is_success());
+            assert_eq!(retry.state[&OWNER].info.nonce, 4);
+            actual
+        }
+
+        fn contract(tx: TxEnv, detached: bool) {
+            assert_eq!(
+                rejected(
+                    tx,
+                    Bytecode::new_legacy(Bytes::from_static(&[0])),
+                    detached,
+                    FailMode::None
+                ),
+                EVMError::Transaction(InvalidTransaction::RejectCallerWithCode)
+            );
+        }
+
+        #[test]
+        fn rejects_inline_code() {
+            contract(call(), false);
+        }
+
+        #[test]
+        fn rejects_code_fetched_by_hash() {
+            contract(call(), true);
+        }
+
+        #[test]
+        fn rejects_contract_creator() {
+            contract(
+                TxEnv {
+                    kind: TxKind::Create,
+                    ..call()
+                },
+                true,
+            );
+        }
+
+        #[test]
+        fn code_precedes_high_nonce() {
+            contract(TxEnv { nonce: 4, ..call() }, false);
+        }
+
+        #[test]
+        fn code_precedes_low_nonce() {
+            contract(TxEnv { nonce: 2, ..call() }, true);
+        }
+
+        #[test]
+        fn code_precedes_payment() {
+            contract(
+                TxEnv {
+                    value: U256::from(10_000_000),
+                    ..call()
+                },
+                false,
+            );
+        }
+
+        #[test]
+        fn code_lookup_error_precedes_nonce() {
+            assert_eq!(
+                rejected(
+                    TxEnv { nonce: 7, ..call() },
+                    Bytecode::new_legacy(Bytes::from_static(&[0])),
+                    true,
+                    FailMode::CodeByHash
+                ),
+                EVMError::Database(TestDbError("code_by_hash failed"))
+            );
+        }
+
+        #[test]
+        fn inline_code_does_not_need_database_lookup() {
+            assert_eq!(
+                rejected(
+                    call(),
+                    Bytecode::new_legacy(Bytes::from_static(&[0x60, 0])),
+                    false,
+                    FailMode::CodeByHash
+                ),
+                EVMError::Transaction(InvalidTransaction::RejectCallerWithCode)
+            );
+        }
+
+        #[test]
+        fn legacy_prefix_is_not_delegation() {
+            assert_eq!(
+                rejected(
+                    call(),
+                    Bytecode::new_legacy(Bytes::from_static(&[0xef, 1, 0])),
+                    true,
+                    FailMode::None
+                ),
+                EVMError::Transaction(InvalidTransaction::RejectCallerWithCode)
+            );
+        }
+
+        #[test]
+        fn intrinsic_validation_precedes_code_lookup() {
+            assert!(matches!(
+                rejected(
+                    TxEnv {
+                        gas_limit: 20_999,
+                        ..call()
+                    },
+                    Bytecode::new_legacy(Bytes::from_static(&[0])),
+                    true,
+                    FailMode::CodeByHash
+                ),
+                EVMError::Transaction(InvalidTransaction::CallGasCostMoreThanGasLimit { .. })
+            ));
+        }
+
+        #[test]
+        fn sender_read_error_precedes_code_lookup() {
+            assert_eq!(
+                rejected(
+                    call(),
+                    Bytecode::new_legacy(Bytes::from_static(&[0])),
+                    true,
+                    FailMode::Basic(OWNER)
+                ),
+                EVMError::Database(TestDbError("basic failed"))
+            );
+        }
+
+        #[test]
+        fn empty_hash_skips_code_lookup() {
+            let ctx =
+                Context::mainnet().with_db(setup(Bytecode::default(), true, FailMode::CodeByHash));
+            let got = GuillotineMiniEvm::try_new(ctx)
+                .unwrap()
+                .transact_with_accounting(call())
+                .unwrap();
+            assert!(got.result.is_success());
+        }
+
+        #[test]
+        fn transaction_envelope_matrix() {
+            for (kind, destination) in [
+                (0, TxKind::Call(CONTRACT)),
+                (0, TxKind::Create),
+                (1, TxKind::Call(CONTRACT)),
+                (1, TxKind::Create),
+                (2, TxKind::Call(CONTRACT)),
+                (2, TxKind::Create),
+            ] {
+                for nonce in [2, 3, 4] {
+                    for detached in [false, true] {
+                        for byte in [0, 0x5b, 0xfe, 0xff] {
+                            let tx = TxEnv {
+                                tx_type: kind,
+                                kind: destination,
+                                gas_priority_fee: (kind == 2).then_some(1),
+                                nonce,
+                                ..call()
+                            };
+                            let error = rejected(
+                                tx,
+                                Bytecode::new_legacy(Bytes::from(vec![byte])),
+                                detached,
+                                FailMode::None,
+                            );
+                            assert_eq!(
+                                error,
+                                EVMError::Transaction(InvalidTransaction::RejectCallerWithCode)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn delegation_remains_unsupported() {
+            for detached in [false, true] {
+                let ctx = Context::mainnet()
+                    .modify_cfg_chained(|cfg| cfg.spec = SpecId::PRAGUE)
+                    .with_db(setup(
+                        Bytecode::new_eip7702(CONTRACT),
+                        detached,
+                        FailMode::None,
+                    ));
+                let mut evm = GuillotineMiniEvm::try_new(ctx).unwrap();
+                assert!(matches!(
+                    evm.transact_with_accounting(call()),
+                    Err(EVMError::Custom(_))
+                ));
+            }
+        }
+    }
+
     mod exceptional_creations {
         use super::*;
         use revm::context::result::{HaltReason, OutOfGasError};
