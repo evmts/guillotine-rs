@@ -22,8 +22,10 @@
   `evm_set_account_loader`, distinguish missing accounts from present empty
   accounts for the legacy CALL surcharge and journal their creation,
   preserve outer call and creation exits through `evm_completion_opcode` and
-  `evm_halt_reason`, distinguish unassigned bytes from disabled instructions
-  check static gas precedence on rejected instructions, separate instruction,
+  `evm_halt_reason`, distinguish unassigned bytes from disabled instructions,
+  dispatch active outer precompiles before stored code and report their
+  gas exhaustion separately, check static gas precedence on rejected
+  instructions, separate instruction,
   memory expansion and SSTORE sentry gas failures, validate RETURNDATACOPY
   source ranges before the copy charge and skip destination expansion on
   empty copies, distinguish offset and operand failures, propagate constructor

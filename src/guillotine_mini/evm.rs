@@ -580,6 +580,7 @@ where
                 12 => Some(HaltReason::CreateCollision),
                 13 => Some(HaltReason::CreateContractStartingWithEF),
                 14 => Some(HaltReason::CreateContractSizeLimit),
+                15 => Some(HaltReason::OutOfGas(OutOfGasError::Precompile)),
                 _ => return Err(EvmAdapterError::Ffi("evm_halt_reason")),
             };
             if let Some(reason) = halt {

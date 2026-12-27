@@ -169,6 +169,11 @@ and leaves memory unchanged. With accounting, a halt consumes the full limit.
 Commit the nonce and fee changes just as
 for a revert. An explicit REVERT keeps its data and any remaining gas.
 
+In an outer call, an active precompile takes priority over stored code at
+the destination. A precompile that reports insufficient gas yields
+`OutOfGas(Precompile)`. The identity precompile copies its input for
+15 gas plus three per 32-byte word, rounding a partial word up.
+
 Use REVM for delegated senders, authorization fee accounting,
 custom transaction types and other exceptional halt reasons. These
 limits and native configuration remain in [#2](https://github.com/evmts/guillotine-rs/issues/2).
@@ -245,7 +250,7 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 120 theorems across 2 modules, including one-hop destination resolution, sender validation, deployment checks, return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 124 theorems across 2 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |

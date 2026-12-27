@@ -1313,4 +1313,33 @@ theorem initial_call_legacy (db : Nat → EntryCode) (dst : Nat) (bytes : List U
     initialCall db dst a = ⟨dst, .legacy bytes, a⟩ := by
   simp [initialCall, h]
 
+/-- Identity charges for complete and partial 32-byte words. -/
+def identityGas (n : Nat) : Nat := 15 + 3 * ((n + 31) / 32)
+
+/-- Outer call outcome as the tag, remaining gas and returned bytes. -/
+def identityOutcome (input : List UInt8) (budget : Nat) : Nat × Nat × List UInt8 :=
+  if budget < identityGas input.length then (15, 0, [])
+  else (0, budget - identityGas input.length, input)
+
+theorem identity_word_step (n : Nat) :
+    identityGas (n + 32) = identityGas n + 3 := by
+  unfold identityGas
+  omega
+
+theorem identity_partial_word (n k : Nat) (lo : 0 < k) (hi : k ≤ 32) :
+    identityGas (32 * n + k) = 18 + 3 * n := by
+  unfold identityGas
+  omega
+
+theorem identity_halt_iff (input : List UInt8) (budget : Nat) :
+    identityOutcome input budget = (15, 0, []) ↔ budget < identityGas input.length := by
+  unfold identityOutcome
+  split <;> simp_all
+
+theorem identity_success_iff (input : List UInt8) (budget remaining : Nat) :
+    identityOutcome input budget = (0, remaining, input) ↔
+      budget = identityGas input.length + remaining := by
+  unfold identityOutcome
+  split <;> simp <;> omega
+
 end GuillotineRsFormal

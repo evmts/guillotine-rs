@@ -22,6 +22,7 @@ pub fn CallResult(config: anytype) type {
             create_collision = 12,
             reserved_prefix = 13,
             runtime_too_large = 14,
+            precompile_out_of_gas = 15,
 
             // REVM 30 charges the table cost before testing activation. Only
             // handlers that rejected this fork reach here. Dynamic charges do

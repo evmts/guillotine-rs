@@ -482,6 +482,40 @@ mod tests {
         assert_deployment_tag(&[0x0c], 1000, false, 5);
     }
 
+    #[test]
+    fn identity_halt_resets_before_exact_budget_retry() {
+        // SAFETY: a single owned handle, with all buffers live through reset.
+        unsafe {
+            let h = evm_create(b"Cancun".as_ptr(), 6, 0);
+            assert!(!h.is_null());
+            let zeros = [0u8; 32];
+            let z = zeros.as_ptr();
+            let target = revm::primitives::Address::with_last_byte(4);
+            for (budget, ok) in [(14, false), (15, true), (16, true), (0, false)] {
+                assert!(evm_set_bytecode(h, [0xfe].as_ptr(), 1));
+                assert!(evm_set_execution_context(
+                    h,
+                    budget,
+                    z,
+                    target.as_ptr(),
+                    z,
+                    z,
+                    0
+                ));
+                evm_set_blockchain_context(h, z, 1, 0, z, z, z, 30_000_000, z, z);
+                assert_eq!(evm_execute(h), ok);
+                assert!(evm_has_result(h));
+                assert_eq!(evm_halt_reason(h), if ok { 0 } else { 15 });
+                assert_eq!(evm_completion_opcode(h), if ok { 0xf3 } else { 256 });
+                assert_eq!(evm_get_gas_remaining(h), if budget == 16 { 1 } else { 0 });
+                evm_reset(h);
+                assert!(!evm_has_result(h));
+                assert_eq!(evm_halt_reason(h), 0);
+            }
+            evm_destroy(h);
+        }
+    }
+
     fn assert_halt_tag(code: &[u8], expected: u8) {
         assert_halt_budget(code, 100_000, expected);
     }

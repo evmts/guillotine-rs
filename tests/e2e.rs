@@ -2448,6 +2448,10 @@ mod transaction_accounting {
             .unwrap()
     }
     fn compare(db: InMemoryDB, tx: TxEnv, spec: SpecId, miner: Address) -> ResultAndState {
+        let destination = match tx.kind {
+            TxKind::Call(addr) => addr,
+            TxKind::Create => OWNER.create(3),
+        };
         let make = || {
             Context::mainnet()
                 .modify_cfg_chained(|cfg| cfg.spec = spec)
@@ -2463,7 +2467,7 @@ mod transaction_accounting {
             .transact_with_accounting(tx)
             .unwrap();
         assert_eq!(actual.result, expected.result);
-        for addr in [OWNER, miner, CONTRACT, OWNER.create(3)] {
+        for addr in [OWNER, miner, CONTRACT, OWNER.create(3), destination] {
             let snapshot = |r: &ResultAndState| {
                 r.state.get(&addr).filter(|a| a.is_touched()).map(|a| {
                     (
@@ -2509,6 +2513,88 @@ mod transaction_accounting {
             ..call()
         };
         compare(database(&[0]), tx, SpecId::PRAGUE, MINER);
+    }
+
+    mod identity_calls {
+        use super::*;
+
+        fn check(input: &[u8], budget: u64, stored: bool) -> ExecutionResult {
+            let mut db = database(&[]);
+            let target = Address::with_last_byte(4);
+            if stored {
+                db.insert_account_info(
+                    target,
+                    AccountInfo {
+                        balance: U256::from(13),
+                        nonce: 1,
+                        ..Default::default()
+                    }
+                    .with_code(Bytecode::new_legacy(Bytes::from_static(&[0xfe]))),
+                );
+            }
+            let mut tx = call();
+            tx.kind = TxKind::Call(target);
+            tx.data = Bytes::copy_from_slice(input);
+            tx.gas_limit =
+                revm::handler::validation::validate_initial_tx_gas(&tx, SpecId::CANCUN, false)
+                    .unwrap()
+                    .initial_gas
+                    + budget;
+            compare(db, tx, SpecId::CANCUN, MINER).result
+        }
+
+        #[test]
+        fn generated_payloads_at_charge_boundary() {
+            // Also run in the standalone archive consumer with only REVM and this crate.
+            for len in 0usize..=512 {
+                let input: Vec<_> = (0..len).map(|i| (i * 73 + len) as u8).collect();
+                let cost = 15 + 3 * len.div_ceil(32) as u64;
+                for stored in [false, true] {
+                    let budget = cost - 1 + ((len as u64 + u64::from(stored)) % 3);
+                    let result = check(&input, budget, stored);
+                    if budget < cost {
+                        assert!(result.is_halt());
+                    } else {
+                        assert_eq!(result.output().unwrap().as_ref(), input);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn insufficient_budget_rolls_back_value() {
+            for len in [0usize, 1, 31, 32, 33, 64, 65] {
+                let cost = 15 + 3 * len.div_ceil(32) as u64;
+                for budget in [0, cost - 1] {
+                    assert!(check(&vec![0xa5; len], budget, false).is_halt());
+                }
+            }
+        }
+
+        #[test]
+        fn boundary_preserves_output_and_fees() {
+            for len in [0usize, 1, 31, 32, 33, 64, 65] {
+                let cost = 15 + 3 * len.div_ceil(32) as u64;
+                for budget in [cost, cost + 1] {
+                    assert_eq!(
+                        check(&vec![0xa5; len], budget, false)
+                            .output()
+                            .unwrap()
+                            .as_ref(),
+                        vec![0xa5; len]
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn native_call_takes_precedence_over_stored_code() {
+            assert_eq!(
+                check(&[0xa5; 33], 21, true).output().unwrap().as_ref(),
+                [0xa5; 33]
+            );
+            assert!(check(&[0xa5; 33], 20, true).is_halt());
+        }
     }
 
     mod delegated_destination {

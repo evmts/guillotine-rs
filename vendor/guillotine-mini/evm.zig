@@ -689,10 +689,11 @@ pub fn Evm(comptime config: EvmConfig) type {
             // before calling this function. This function receives gas that's already
             // net of intrinsic costs, similar to inner_call().
 
-            // Check if this is a precompile address with empty bytecode (like inner_call)
-            if (bytecode.len == 0) {
-                // Check if this is a precompile address (hardfork-aware)
-                if (precompiles.isPrecompile(address, self.hardfork)) {
+            // Dispatch by the original call address before considering stored code.
+            // Creation executes initcode and never invokes a precompile.
+            const is_precompile = !is_create and precompiles.isPrecompile(address, self.hardfork);
+            if (is_precompile or bytecode.len == 0) {
+                if (is_precompile) {
                     // Use the precompiles module to handle all precompile execution
                     const result = precompiles.execute(
                         self.arena.allocator(),
@@ -701,10 +702,9 @@ pub fn Evm(comptime config: EvmConfig) type {
                         @intCast(gas),
                         self.hardfork,
                     ) catch |err| {
-                        // On error, return failure
-                        std.debug.print("Precompile execution error: {}\n", .{err});
                         return CallResult{
                             .success = false,
+                            .halt = if (err == error.OutOfGas) .precompile_out_of_gas else .none,
                             .gas_left = 0,
                             .output = &[_]u8{},
                             .refund_counter = self.gas_refund,

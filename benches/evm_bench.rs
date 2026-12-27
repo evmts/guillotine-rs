@@ -299,6 +299,27 @@ fn main() {
             .unwrap();
         let mut native = GuillotineMiniEvm::try_new(make()).unwrap();
         let mut oracle = make().build_mainnet();
+        let identity = TxEnv {
+            kind: TxKind::Call(revm::primitives::Address::with_last_byte(4)),
+            data: Bytes::from(vec![0xa5; 33]),
+            // 21,000 base + 33 nonzero bytes + two identity words.
+            gas_limit: 21_000 + 33 * 16 + 21,
+            ..tx.clone()
+        };
+        let copied = native.transact_with_accounting(identity.clone()).unwrap();
+        assert_eq!(
+            copied.result,
+            oracle.transact(identity.clone()).unwrap().result
+        );
+        assert_eq!(copied.result.output(), Some(&identity.data));
+        results.push(run_bench("paid_identity", iters, || {
+            native
+                .transact_with_accounting(black_box(identity.clone()))
+                .unwrap()
+        }));
+        results.push(run_bench("revm_paid_identity", iters, || {
+            oracle.transact(black_box(identity.clone())).unwrap()
+        }));
         let bad_sender = TxEnv {
             caller: load,
             ..tx.clone()
