@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "forms": {
+    "dependency": {
+      "fields": {
+        "module": "id"
+      },
+      "key": "module",
+      "emit": "                .{ .name = \"$module\", .module = $module },\n"
+    }
+  },
+  "regions": [
+    {
+      "form": "dependency",
+      "file": "build.zig",
+      "source": "vibelang-zig/dependency.vzig",
+      "start": 72,
+      "lines": 3
+    }
+  ]
+}
