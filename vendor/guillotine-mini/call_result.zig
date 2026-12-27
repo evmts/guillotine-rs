@@ -322,6 +322,8 @@ pub fn CallResult(config: anytype) type {
             return Self{
                 .success = self.success,
                 .completion_opcode = self.completion_opcode,
+                .halt = self.halt,
+                .refund_counter = self.refund_counter,
                 .gas_left = self.gas_left,
                 .output = output_copy,
                 .logs = logs_copy,
@@ -430,3 +432,40 @@ pub const ExecutionTrace = struct {
         };
     }
 };
+
+test "owned call results preserve every halt tag and completion opcode" {
+    const Result = CallResult(.{});
+    for (std.enums.values(Result.Halt)) |halt| {
+        const result = Result{
+            .success = false,
+            .completion_opcode = if (halt == .none) 0xfd else null,
+            .halt = halt,
+            .gas_left = 0,
+            .output = &.{},
+        };
+        var owned = try result.toOwnedResult(std.testing.allocator);
+        defer owned.deinit(std.testing.allocator);
+        try std.testing.expectEqual(result.halt, owned.halt);
+        try std.testing.expectEqual(result.completion_opcode, owned.completion_opcode);
+        try std.testing.expect(!owned.success);
+    }
+}
+
+test "owned call results retain the raw refund independently of gas left and output" {
+    const Result = CallResult(.{});
+    for ([_]u64{ 0, 1, 23, 4800, 1 << 32, std.math.maxInt(u64) }) |refund| {
+        var output = [_]u8{ 0xab, 0xcd };
+        const result = Result{
+            .success = true,
+            .gas_left = 12,
+            .refund_counter = refund,
+            .output = &output,
+        };
+        var owned = try result.toOwnedResult(std.testing.allocator);
+        defer owned.deinit(std.testing.allocator);
+        output[0] = 0;
+        try std.testing.expectEqual(refund, owned.refund_counter);
+        try std.testing.expectEqual(result.gas_left, owned.gas_left);
+        try std.testing.expectEqualSlices(u8, &.{ 0xab, 0xcd }, owned.output);
+    }
+}
