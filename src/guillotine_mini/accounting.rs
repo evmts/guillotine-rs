@@ -22,7 +22,11 @@ where
     DB: Database,
     JOURNAL: JournalTr<Database = DB>,
 {
-    /// Validate, execute and settle a legacy, EIP-2930 or EIP-1559 transaction.
+    /// Validate, execute and settle a legacy, EIP-2930, EIP-1559 or EIP-4844 transaction.
+    ///
+    /// Blob transactions require a call destination. REVM checks both fee caps
+    /// and charges the block blob price before execution. Configure the block's
+    /// blob price and the desired blob count limit on the context.
     ///
     /// The gas limit includes intrinsic costs. Commit the returned state to apply
     /// fees, the sender nonce and any successful execution effects. Native
@@ -77,6 +81,8 @@ where
             .ok_or(InvalidTransaction::NonceOverflowInTransaction)?;
         // Also guard the payment sum when the balance check is disabled.
         tx.max_balance_spending()?;
+        // This prepayment includes the full blob fee for a type-3 call.
+        // Only execution gas participates in refunds and the beneficiary tip.
         sender.balance = pre_execution::calculate_caller_fee(
             sender.balance,
             &tx,
@@ -130,13 +136,19 @@ where
 }
 
 fn check_envelope(tx: &TxEnv) -> Result<(), &'static str> {
-    if !tx.blob_hashes.is_empty()
-        || tx.max_fee_per_blob_gas != 0
-        || !tx.authorization_list.is_empty()
-    {
-        return Err("unsupported blob or authorization fields");
+    let kind = TransactionType::from(tx.tx_type);
+    if !tx.authorization_list.is_empty() {
+        return Err("unsupported authorization fields");
     }
-    match TransactionType::from(tx.tx_type) {
+    if kind != TransactionType::Eip4844
+        && (!tx.blob_hashes.is_empty() || tx.max_fee_per_blob_gas != 0)
+    {
+        return Err("unexpected blob fields");
+    }
+    match kind {
+        // TxEnv fields are public. Enforce the builder's call and priority
+        // fee requirements here, leaving blob validation to validate_env.
+        TransactionType::Eip4844 if tx.kind.is_call() && tx.gas_priority_fee.is_some() => Ok(()),
         TransactionType::Legacy if tx.access_list.0.is_empty() && tx.gas_priority_fee.is_none() => {
             Ok(())
         }
@@ -303,8 +315,113 @@ mod tests {
         credit(&mut account, 1_u128 << 127, 4).unwrap();
         assert_eq!(account.info.balance, U256::from(1) << 129);
     }
+    fn blob() -> TxEnv {
+        TxEnv::builder()
+            .gas_limit(50_000)
+            .gas_price(11)
+            .gas_priority_fee(Some(3))
+            .max_fee_per_blob_gas(8)
+            .blob_hashes(vec![B256::repeat_byte(1); 2])
+            .build()
+            .unwrap()
+    }
+
     #[test]
-    fn unsupported_envelopes_do_not_fall_back_to_legacy() {
+    fn builder_derived_blob_type_is_accepted() {
+        assert_eq!(check_envelope(&blob()), Ok(()));
+    }
+
+    #[test]
+    fn raw_blob_creation_is_rejected() {
+        let mut tx = blob();
+        tx.kind = revm::primitives::TxKind::Create;
+        assert!(check_envelope(&tx).is_err());
+    }
+
+    #[test]
+    fn explicit_zero_tip_is_valid_but_omitted_tip_is_not() {
+        let mut tx = blob();
+        tx.gas_priority_fee = Some(0);
+        assert!(check_envelope(&tx).is_ok());
+        tx.gas_priority_fee = None;
+        assert!(check_envelope(&tx).is_err());
+    }
+
+    #[test]
+    fn other_envelopes_reject_an_unaccompanied_blob_fee() {
+        for tx_type in 0..=2 {
+            let tx = TxEnv {
+                tx_type,
+                gas_priority_fee: (tx_type == 2).then_some(1),
+                max_fee_per_blob_gas: 1,
+                ..Default::default()
+            };
+            assert!(check_envelope(&tx).is_err());
+        }
+    }
+
+    #[test]
+    fn dynamic_fee_cannot_hide_hashes_with_zero_blob_cap() {
+        let mut tx = blob();
+        tx.tx_type = 2;
+        tx.max_fee_per_blob_gas = 0;
+        assert!(check_envelope(&tx).is_err());
+    }
+
+    #[test]
+    fn blob_fields_do_not_promote_custom_envelopes() {
+        for tx_type in [4, 5, 255] {
+            let mut tx = blob();
+            tx.tx_type = tx_type;
+            assert!(check_envelope(&tx).is_err());
+        }
+    }
+
+    #[test]
+    fn blob_call_may_carry_an_access_list() {
+        let mut tx = blob();
+        tx.access_list.0.push(Default::default());
+        assert!(check_envelope(&tx).is_ok());
+    }
+
+    #[test]
+    fn blob_call_cannot_mix_authorizations() {
+        let mut tx = blob();
+        tx.authorization_list = TxEnv::builder()
+            .tx_type(Some(4))
+            .build_fill()
+            .authorization_list;
+        assert!(!tx.authorization_list.is_empty());
+        assert!(check_envelope(&tx).is_err());
+    }
+
+    #[test]
+    fn blob_prepayment_does_not_change_refund_cap() {
+        let mut r = result(9_000, 20_000);
+        assert_eq!(
+            settle_gas(
+                &mut r,
+                SpecId::CANCUN,
+                blob().gas_limit,
+                InitialAndFloorGas::new(21_000, 0)
+            ),
+            Some(24_000)
+        );
+        assert_eq!(r, result(24_000, 6_000));
+    }
+
+    #[test]
+    fn maximum_blob_cost_does_not_wrap_payment_sum() {
+        let mut tx = blob();
+        tx.value = U256::MAX - U256::from(tx.gas_limit) * U256::from(tx.gas_price);
+        assert_eq!(
+            tx.max_balance_spending(),
+            Err(InvalidTransaction::OverflowPaymentInTransaction)
+        );
+    }
+
+    #[test]
+    fn unsupported_or_incomplete_envelopes_do_not_fall_back_to_legacy() {
         for tx_type in [3, 4, 5, 255] {
             assert!(check_envelope(&TxEnv {
                 tx_type,

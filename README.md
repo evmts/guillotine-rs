@@ -125,7 +125,13 @@ Commit its state even on a revert to apply the fee and nonce. A rejected
 transaction returns an error without a state diff. The original
 `transact` method still takes an execution-only budget.
 
-Use REVM for delegated senders, blob or authorization fee accounting,
+From Cancun, `transact_with_accounting` also accepts EIP-4844 calls. Set
+the block blob price and, when needed, `cfg.max_blobs_per_tx`. Supply a
+priority fee, versioned hashes and a blob fee cap. The sender must cover
+both fee caps and the value transfer. The block blob price applies even
+when execution reverts. Only execution gas earns a beneficiary tip.
+
+Use REVM for delegated senders, authorization fee accounting,
 custom transaction types and precise exceptional halt reasons. These
 limits and native configuration remain in [#2](https://github.com/evmts/guillotine-rs/issues/2).
 Rebuild the adapter to change the hardfork. Both methods reject block
@@ -201,12 +207,12 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 92 theorems across 2 modules, including fee settlement and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 95 theorems across 2 modules, including blob fee settlement and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
-| [Memory review](MEMORY.md) | 28 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
+| [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
-| Differential tests | Random CLZ inputs, historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
-| Benchmarks | Alternating fresh and reused ADD handles, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
+| Differential tests | Blob fees, random CLZ inputs, historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
+| Benchmarks | Fresh and reused ADD handles, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |
 
 The benchmark checks success, output bytes and logs against REVM before timing.
 Cold samples include cloning the database and constructing and dropping the adapter.

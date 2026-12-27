@@ -2480,6 +2480,214 @@ mod transaction_accounting {
         actual
     }
 
+    mod blobs {
+        use super::*;
+        use revm::{
+            context::result::{EVMError, InvalidTransaction},
+            primitives::{eip4844::GAS_PER_BLOB, B256},
+        };
+
+        fn blob_call() -> TxEnv {
+            let mut tx = call();
+            tx.tx_type = 3;
+            tx.gas_priority_fee = Some(2);
+            tx.max_fee_per_blob_gas = 9;
+            tx.blob_hashes = vec![B256::repeat_byte(1)];
+            tx
+        }
+
+        #[test]
+        fn settles_at_block_price_and_burns_the_blob_fee() {
+            for fork in [SpecId::CANCUN, SpecId::PRAGUE, SpecId::OSAKA] {
+                let got = compare(database(&[0]), blob_call(), fork, MINER);
+                assert_eq!(got.result.gas_used(), 21_000);
+                assert_eq!(got.state[&MINER].info.balance, U256::from(42_000));
+                assert_eq!(
+                    got.state[&OWNER].info.balance,
+                    U256::from(10_000_000 - 44 - 21_000 * 9 - GAS_PER_BLOB)
+                );
+            }
+        }
+
+        #[test]
+        fn observes_prepaid_balance_hashes_and_blob_price() {
+            let mut tx = blob_call();
+            let mut other = B256::repeat_byte(42);
+            other[0] = 1;
+            tx.blob_hashes.push(other);
+            // BALANCE(CALLER), BLOBHASH(1), BLOBBASEFEE, GASPRICE.
+            let db = database(&[
+                0x33, 0x31, 0x5f, 0x52, 0x60, 1, 0x49, 0x60, 32, 0x52, 0x4a, 0x60, 64, 0x52, 0x3a,
+                0x60, 96, 0x52, 0x60, 128, 0x5f, 0xf3,
+            ]);
+            let make = || {
+                Context::mainnet()
+                    .modify_cfg_chained(|c| c.spec = SpecId::CANCUN)
+                    .modify_block_chained(|b| {
+                        b.basefee = 7;
+                        b.beneficiary = MINER;
+                        b.blob_excess_gas_and_price.as_mut().unwrap().blob_gasprice = 5;
+                    })
+                    .with_db(db.clone())
+            };
+            let expected = make().build_mainnet().transact(tx.clone()).unwrap();
+            let got = GuillotineMiniEvm::new(make())
+                .transact_with_accounting(tx)
+                .unwrap();
+            assert_eq!(got.result, expected.result);
+            let output = got.result.output().unwrap();
+            assert_eq!(
+                U256::from_be_slice(&output[..32]),
+                U256::from(10_000_000 - 44 - 900_000 - 10 * GAS_PER_BLOB)
+            );
+            assert_eq!(&output[32..64], other.as_slice());
+            assert_eq!(U256::from_be_slice(&output[64..96]), U256::from(5));
+            assert_eq!(U256::from_be_slice(&output[96..]), U256::from(9));
+            assert_eq!(
+                got.state[&OWNER].info.balance,
+                expected.state[&OWNER].info.balance
+            );
+        }
+
+        #[test]
+        fn reverted_value_does_not_refund_blob_gas() {
+            let got = compare(
+                database(&[0x5f, 0x5f, 0xfd]),
+                blob_call(),
+                SpecId::PRAGUE,
+                MINER,
+            );
+            assert!(matches!(got.result, ExecutionResult::Revert { .. }));
+            assert_eq!(
+                got.state[&OWNER].info.balance,
+                U256::from(10_000_000 - got.result.gas_used() * 9 - GAS_PER_BLOB)
+            );
+            assert_eq!(got.state[&OWNER].info.nonce, 4);
+        }
+
+        #[test]
+        fn sender_as_beneficiary_recovers_only_execution_tip() {
+            let got = compare(database(&[0]), blob_call(), SpecId::CANCUN, OWNER);
+            assert_eq!(
+                got.state[&OWNER].info.balance,
+                U256::from(10_000_000 - 44 - 21_000 * 7 - GAS_PER_BLOB)
+            );
+        }
+
+        #[test]
+        fn exact_maximum_balance_is_enough_even_with_zero_execution_budget() {
+            let mut tx = blob_call();
+            tx.gas_limit = 21_000;
+            tx.value = U256::from(10_000_000 - 21_000 * 11 - 9 * GAS_PER_BLOB);
+            let got = compare(database(&[0]), tx, SpecId::CANCUN, MINER);
+            assert_eq!(
+                got.state[&OWNER].info.balance,
+                U256::from(21_000 * 2 + 8 * GAS_PER_BLOB)
+            );
+        }
+
+        fn rejects(tx: TxEnv, fork: SpecId, max: Option<u64>) -> InvalidTransaction {
+            let make = || {
+                Context::mainnet()
+                    .modify_cfg_chained(|c| {
+                        c.spec = fork;
+                        c.max_blobs_per_tx = max;
+                    })
+                    .with_db(database(&[0]))
+            };
+            let expected = make().build_mainnet().transact(tx.clone()).unwrap_err();
+            let mut evm = GuillotineMiniEvm::new(make());
+            let original = evm.ctx.tx.clone();
+            let actual = evm.transact_with_accounting(tx).unwrap_err();
+            assert_eq!(actual, expected);
+            assert_eq!(evm.ctx.tx, original);
+            assert!(evm
+                .transact_with_accounting(call())
+                .unwrap()
+                .result
+                .is_success());
+            let EVMError::Transaction(e) = actual else {
+                panic!("expected a transaction error")
+            };
+            e
+        }
+
+        #[test]
+        fn pre_cancun_rejects_type_three() {
+            assert_eq!(
+                rejects(blob_call(), SpecId::SHANGHAI, None),
+                InvalidTransaction::Eip4844NotSupported
+            );
+        }
+
+        #[test]
+        fn block_price_cannot_exceed_blob_fee_cap() {
+            let mut tx = blob_call();
+            tx.max_fee_per_blob_gas = 0;
+            assert!(matches!(
+                rejects(tx, SpecId::CANCUN, None),
+                InvalidTransaction::BlobGasPriceGreaterThanMax { .. }
+            ));
+        }
+
+        #[test]
+        fn checks_funds_against_both_caps_before_execution() {
+            let mut tx = blob_call();
+            tx.value = U256::from(10_000_000 - 100_000 * 11 - 9 * GAS_PER_BLOB + 1);
+            assert!(matches!(
+                rejects(tx, SpecId::PRAGUE, None),
+                InvalidTransaction::LackOfFundForMaxFee { .. }
+            ));
+        }
+
+        #[test]
+        fn respects_configured_count_and_checks_every_version() {
+            let mut tx = blob_call();
+            tx.blob_hashes.push(B256::repeat_byte(1));
+            assert!(matches!(
+                rejects(tx.clone(), SpecId::PRAGUE, Some(1)),
+                InvalidTransaction::TooManyBlobs { have: 2, max: 1 }
+            ));
+            tx.blob_hashes[1] = B256::ZERO;
+            assert_eq!(
+                rejects(tx, SpecId::PRAGUE, Some(2)),
+                InvalidTransaction::BlobVersionNotSupported
+            );
+            let mut tx = blob_call();
+            tx.blob_hashes.clear();
+            assert_eq!(
+                rejects(tx, SpecId::CANCUN, None),
+                InvalidTransaction::EmptyBlobs
+            );
+        }
+
+        #[test]
+        fn committing_then_reusing_handle_clears_hashes_and_blob_charges() {
+            let code = [0x5f, 0x49, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3];
+            let mut evm = GuillotineMiniEvm::new(
+                Context::mainnet()
+                    .modify_cfg_chained(|c| c.spec = SpecId::CANCUN)
+                    .modify_block_chained(|b| {
+                        b.basefee = 7;
+                        b.beneficiary = MINER;
+                    })
+                    .with_db(database(&code)),
+            );
+            let got = evm.transact_with_accounting(blob_call()).unwrap();
+            assert_eq!(got.result.output().unwrap().as_ref(), &[1; 32]);
+            let remaining = got.state[&OWNER].info.balance;
+            evm.ctx.journaled_state.database.commit(got.state);
+            let mut tx = call();
+            tx.nonce = 4;
+            let next = evm.transact_with_accounting(tx).unwrap();
+            assert_eq!(next.result.output().unwrap().as_ref(), &[0; 32]);
+            assert_eq!(
+                next.state[&OWNER].info.balance,
+                remaining - U256::from(44 + next.result.gas_used() * 11)
+            );
+        }
+    }
+
     #[test]
     fn sent_value_and_tip_match_legacy_forks() {
         for fork in [SpecId::BERLIN, SpecId::LONDON, SpecId::CANCUN] {

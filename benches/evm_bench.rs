@@ -273,21 +273,32 @@ fn main() {
             .unwrap();
         let mut native = GuillotineMiniEvm::try_new(make()).unwrap();
         let mut oracle = make().build_mainnet();
-        let got = native.transact_with_accounting(tx.clone()).unwrap();
-        let expected = oracle.transact(tx.clone()).unwrap();
-        assert!(got.result.is_success());
-        assert_eq!(got.result, expected.result);
-        for address in [owner, miner, contract_add] {
-            assert_eq!(got.state[&address].info, expected.state[&address].info);
+        let blob = TxEnv {
+            tx_type: 3,
+            max_fee_per_blob_gas: 1,
+            blob_hashes: vec![revm::primitives::B256::repeat_byte(1)],
+            ..tx.clone()
+        };
+        for (request, name, baseline) in [
+            (tx, "paid_add", "revm_paid_add"),
+            (blob, "blob_paid_add", "revm_blob_paid_add"),
+        ] {
+            let got = native.transact_with_accounting(request.clone()).unwrap();
+            let expected = oracle.transact(request.clone()).unwrap();
+            assert!(got.result.is_success());
+            assert_eq!(got.result, expected.result);
+            for address in [owner, miner, contract_add] {
+                assert_eq!(got.state[&address].info, expected.state[&address].info);
+            }
+            results.push(run_bench(name, iters, || {
+                native
+                    .transact_with_accounting(black_box(request.clone()))
+                    .unwrap()
+            }));
+            results.push(run_bench(baseline, iters, || {
+                oracle.transact(black_box(request.clone())).unwrap()
+            }));
         }
-        results.push(run_bench("paid_add", iters, || {
-            native
-                .transact_with_accounting(black_box(tx.clone()))
-                .unwrap()
-        }));
-        results.push(run_bench("revm_paid_add", iters, || {
-            oracle.transact(black_box(tx.clone())).unwrap()
-        }));
     }
 
     // Reused handle, one historical read and a 32-byte return.

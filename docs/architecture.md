@@ -88,7 +88,7 @@ The native boundary consists of 28 `extern "C"` functions declared in [`src/guil
 `transact` forwards the full execution budget. With a `TxEnv` context,
 `transact_with_accounting` first runs REVM header and envelope validation,
 intrinsic gas pricing, caller checks and fee deduction. It accepts legacy,
-access-list and dynamic-fee transactions from accounts without code.
+access-list, dynamic-fee and blob transactions from accounts without code.
 It rejects unsupported envelopes, a changed hardfork or disabled fee charging.
 The context transaction is restored immediately after validation.
 Calls start with the next nonce. Creation passes the original nonce to the
@@ -102,6 +102,17 @@ REVM caps the refund against total spent gas and applies the calldata floor.
 Unused gas goes back to the caller and the beneficiary receives the tip
 after the London base fee deduction. Both credits merge with existing changes,
 including when the beneficiary is the caller or the destination.
+
+For EIP-4844 the adapter requires a call destination and an explicit
+priority fee. REVM validates the fork, hash versions, nonempty list,
+block price and configured count limit. Its default configuration leaves
+the count unrestricted. Set `cfg.max_blobs_per_tx` to enforce a limit.
+The maximum spend includes the blob fee cap. The amount prepaid instead
+uses the block blob price multiplied by the blob gas, with REVM 30's
+saturating u128 multiplication. The entire blob charge stays spent on
+revert. This adapter processes the versioned hashes supplied in `TxEnv`.
+It does not check blob sidecars.
+
 See [accounting.rs](../src/guillotine_mini/accounting.rs) and
 [the differential tests](../tests/e2e.rs). Additional transaction types,
 native configuration and distinct exceptional halts remain in

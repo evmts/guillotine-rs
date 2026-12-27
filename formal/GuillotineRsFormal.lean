@@ -1053,4 +1053,31 @@ theorem sender_net_fee (balance limit used price : Nat)
     balance - limit * price + (limit - used) * price + used * price = balance := by
   rw [Nat.add_assoc, ← Nat.add_mul, Nat.sub_add_cancel h, Nat.sub_add_cancel funded]
 
+/-- REVM 30 multiplies the blob units by the per-unit price with u128 saturation. -/
+def blobCharge (count price : Nat) : Nat :=
+  min (count * 131072 * price) (2^128 - 1)
+
+theorem blob_budget_covers_prepayment (count cap price limit maxPrice effective : Nat)
+    (execution : effective ≤ maxPrice) (blobs : price ≤ cap) :
+    limit * effective + blobCharge count price ≤
+      limit * maxPrice + blobCharge count cap := by
+  apply Nat.add_le_add (Nat.mul_le_mul_left limit execution)
+  have h := Nat.mul_le_mul_left (count * 131072) blobs
+  unfold blobCharge
+  omega
+
+/-- Only the execution gas component has a tip and reimbursement. -/
+theorem blob_fee_split (count price limit used base tip : Nat) (h : used ≤ limit) :
+    (limit - used) * (base + tip) + used * base + used * tip + blobCharge count price =
+      limit * (base + tip) + blobCharge count price := by
+  rw [fee_split limit used base tip h]
+
+/-- Sender balance after a revert, including the nonrefundable blob charge. -/
+theorem reverted_blob_payment (balance limit used price count blobPrice : Nat)
+    (funded : limit * price + blobCharge count blobPrice ≤ balance) (h : used ≤ limit) :
+    balance - (limit * price + blobCharge count blobPrice) +
+      (limit - used) * price + used * price + blobCharge count blobPrice = balance := by
+  rw [Nat.add_assoc (balance - _) _ _, ← Nat.add_mul, Nat.sub_add_cancel h,
+      Nat.add_assoc, Nat.sub_add_cancel funded]
+
 end GuillotineRsFormal
