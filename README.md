@@ -289,6 +289,24 @@ FUZZ_SEED=0x6775696c6c6f7469 FUZZ_CASES=4096 cargo test --locked --test fuzz_ffi
 PROPTEST_CASES=1024 cargo test --locked --test properties
 ```
 
+### Published state tests
+
+[`tests/state_fixtures.rs`](tests/state_fixtures.rs) runs the state tests from an
+[execution-spec-tests](https://github.com/ethereum/execution-spec-tests) release.
+Each transaction must be valid or rejected as the fixture says, return REVM's
+result, and leave the fixture's post-state. This release covers Frontier through
+Prague with more than 43,000 transactions.
+
+```sh
+curl -LO https://github.com/ethereum/execution-spec-tests/releases/download/v5.4.0/fixtures_stable.tar.gz
+tar xzf fixtures_stable.tar.gz fixtures/state_tests
+STATE_FIXTURES="$PWD/fixtures/state_tests" cargo test --release --locked --test state_fixtures -- --nocapture
+```
+
+Set `STATE_SHARD=2/8` to run one part. Creations over an account that has only
+storage follow REVM 30, whose `Database` trait cannot report that storage. The
+runner counts those cases separately.
+
 ### Benchmarks
 
 [`benches/evm_bench.rs`](benches/evm_bench.rs) measures EVM init/drop, `evm_reset`
@@ -309,7 +327,7 @@ cargo bench --locked --bench transaction
 |---|---|---|
 | Lean | 171 theorems across 3 modules, including CALL range ordering and copy bounds, creation limits, identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, MCOPY rounding, padded copy charges, output bounds, log costs and ranges, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
-| [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
+| [Memory review](MEMORY.md) | 35 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
 | Differential tests | Halt reasons and fees, blob fees, random CLZ inputs, historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
 | Benchmarks | Fresh, reused and delegated ADD calls, designated sender fees, contract sender rejection, paid rejected deployments, INVALID, unknown and inactive instructions, three kinds of gas exhaustion, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |

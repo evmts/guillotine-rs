@@ -138,6 +138,9 @@ extern "C" {
 
     /// Execute the transaction
     ///
+    /// Nested calls recurse on the caller's stack. Reserve at least 16 MiB
+    /// for code that can nest to the protocol limit of 1,025 frames.
+    ///
     /// # Returns
     /// true on EVM success. Use `evm_has_result` to distinguish a revert from an FFI failure.
     pub fn evm_execute(handle: *mut EvmHandle) -> bool;

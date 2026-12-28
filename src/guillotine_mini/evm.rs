@@ -100,6 +100,12 @@ fn initial_code<DB: Database>(
     }
 }
 
+/// Stack reserved for one transaction. Every nested call and creation recurses
+/// natively, and a chain of 1,025 frames outgrows the 2 MiB of a default Rust
+/// thread. When the caller has less than this left, execution moves to a
+/// temporary mapping on the same thread. Unused pages are never committed.
+const NATIVE_STACK: usize = 16 << 20;
+
 /// REVM-compatible EVM using guillotine-mini as the execution engine
 pub struct GuillotineMiniEvm<CTX> {
     /// REVM context (contains database, config, transaction)
@@ -459,12 +465,15 @@ where
             ) {
                 Err(EvmAdapterError::Ffi("evm_set_block_hash_loader"))
             } else {
-                let success = if creator.is_some() {
-                    ffi::evm_execute_create(self.handle)
-                } else {
-                    ffi::evm_execute(self.handle)
-                };
-                Ok(success || ffi::evm_has_result(self.handle))
+                let handle = self.handle;
+                let success = stacker::maybe_grow(NATIVE_STACK, NATIVE_STACK, || {
+                    if creator.is_some() {
+                        ffi::evm_execute_create(handle)
+                    } else {
+                        ffi::evm_execute(handle)
+                    }
+                });
+                Ok(success || ffi::evm_has_result(handle))
             };
             // Also covers a failure partway through registration.
             ffi::evm_set_block_hash_loader(self.handle, None, std::ptr::null_mut());

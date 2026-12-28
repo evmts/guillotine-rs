@@ -1492,6 +1492,8 @@ dependencies = [
  "keccak-asm",
  "proptest",
  "revm",
+ "serde_json",
+ "stacker",
 ]
 
 [[package]]

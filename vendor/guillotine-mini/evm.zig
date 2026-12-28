@@ -1115,9 +1115,9 @@ pub fn Evm(comptime config: EvmConfig) type {
                 .staticcall => .StaticCall,
                 else => unreachable,
             };
-            // Check call depth (STACK_DEPTH_LIMIT = 1024)
-            // Per Python reference (system.py:297-300), depth exceeded refunds gas
-            if (self.frames.items.len >= 1024) {
+            // The outer frame has depth 0, so 1,025 frames may be live.
+            // Exceeding the depth limit returns the forwarded gas.
+            if (self.frames.items.len > config.max_call_depth) {
                 return makeFailure(self.arena.allocator(), gas);
             }
 
@@ -1350,9 +1350,9 @@ pub fn Evm(comptime config: EvmConfig) type {
             // We detect this when there is no active frame yet.
             // Used to avoid double-incrementing the sender's nonce (runner already increments it)
             const is_top_level_create = self.frames.items.len == 0;
-            // Check call depth (STACK_DEPTH_LIMIT = 1024)
-            // Per Python reference (system.py:97-99), depth exceeded refunds gas
-            if (self.frames.items.len >= 1024) {
+            // The outer frame has depth 0, so 1,025 frames may be live.
+            // Exceeding the depth limit returns the forwarded gas.
+            if (self.frames.items.len > config.max_call_depth) {
                 return .{
                     .address = primitives.ZERO_ADDRESS,
                     .success = false,
