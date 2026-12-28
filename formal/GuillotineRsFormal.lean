@@ -3,12 +3,17 @@ import GuillotineRsFormal.Stack
 /-
   GuillotineRsFormal — Lean 4 Formal Specification for `evmts/guillotine-rs`
 
-  Proves core safety and correctness invariants across the Rust <-> Zig C FFI
-  boundary with complete kernel-checked proofs and zero custom assumptions:
-    1. FFI error-code, log-level, async-tag, gas-range, and hardfork bijections
+  Proves invariants of hand-written Lean models of the Rust <-> Zig C FFI
+  boundary, with complete kernel-checked proofs and zero custom axioms.
+  Nothing here is extracted from or mechanically linked to the Rust or Zig
+  sources, so a green build does not verify the native implementation:
+    1. Exact encode/decode round trips for FFI error-code, log-level, async-tag
+       and hardfork wire values, gas-range conversion properties, and the
+       surjective (not injective) REVM `SpecId` to native hardfork mapping
        (`src/native_keccak.rs`, `vendor/primitives/ffi/bn254_wrapper.rs`,
        `src/guillotine_mini/{ffi,evm,types}.rs`, `vendor/guillotine-mini/root_c.zig`).
-    2. `evm_reset` state-isolation and cross-transaction non-interference invariants.
+    2. State isolation and cross-transaction non-interference of the modeled
+       `evm_reset`, assuming the native function matches that model.
     3. EIP-2930 access-list flat C ABI buffer bounds & warm/cold gas invariants,
        and EIP-4844 blob-hash packing, lookup bounds, and post-reset clearing.
 -/
@@ -182,6 +187,11 @@ theorem asyncOutputTag_left_inv (t : AsyncOutputTag) :
     AsyncOutputTag.fromByte? t.toByte = some t := by
   cases t <;> rfl
 
+theorem asyncOutputTag_right_inv (n : Nat) (t : AsyncOutputTag)
+    (h : AsyncOutputTag.fromByte? n = some t) : t.toByte = n := by
+  unfold AsyncOutputTag.fromByte? at h
+  split at h <;> cases h <;> rfl
+
 theorem asyncOutputTag_injective {a b : AsyncOutputTag}
     (h : a.toByte = b.toByte) : a = b := by
   have ha := asyncOutputTag_left_inv a
@@ -341,6 +351,11 @@ theorem nativeHardfork_wireName_left_inv (h : NativeHardfork) :
     NativeHardfork.fromWireName? h.wireName = some h := by
   cases h <;> rfl
 
+theorem nativeHardfork_wireName_right_inv (s : String) (f : NativeHardfork)
+    (h : NativeHardfork.fromWireName? s = some f) : f.wireName = s := by
+  unfold NativeHardfork.fromWireName? at h
+  split at h <;> cases h <;> rfl
+
 theorem nativeHardfork_wireName_injective {a b : NativeHardfork}
     (h : a.wireName = b.wireName) : a = b := by
   have ha := nativeHardfork_wireName_left_inv a
@@ -440,7 +455,7 @@ structure NativeResult where
   logCount : Nat
   deriving DecidableEq, Repr
 
-/-- Complete state model of Zig `ExecutionContext` + embedded `Evm` (`root_c.zig:94-172`). -/
+/-- Abstract state model of Zig `ExecutionContext` + embedded `Evm` (`root_c.zig:94-172`). -/
 structure ExecutionState where
   hardfork : NativeHardfork
   result : Option NativeResult
@@ -475,7 +490,10 @@ def freshState (hf : NativeHardfork) : ExecutionState :=
     accountLoaderInstalled := false
     blockHashLoaderInstalled := false }
 
-/-- Model of `export fn evm_reset(handle)` (`vendor/guillotine-mini/root_c.zig:153-172`). -/
+/-- Model of `export fn evm_reset(handle)` (`vendor/guillotine-mini/root_c.zig:153-172`).
+    The clearing and isolation theorems below follow from this definition. That
+    the native function behaves this way is an assumption, which must be tested
+    against the native code. -/
 def evmReset (s : ExecutionState) : ExecutionState :=
   freshState s.hardfork
 
@@ -506,7 +524,7 @@ theorem evmReset_idempotent (s : ExecutionState) :
 
 /--
   Cross-transaction non-interference (state isolation):
-  Any two native states sharing the same hardfork collapse to the exact same
+  Any two modeled states sharing the same hardfork collapse to the exact same
   clean state after `evm_reset`, so any deterministic execution step `exec`
   produces identical results regardless of prior transaction mutations.
 -/
