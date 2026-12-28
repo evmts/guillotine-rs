@@ -897,4 +897,68 @@ mod tests {
             assert_halt_budget(&[0x5f, 0x5f, 0x5f, 0x60, 1, 0x5f, 0xa4], 1896, MEMORY);
         }
     }
+
+    mod hash_halts {
+        use super::{assert_halt_budget, assert_halt_tag};
+        const UNDERFLOW: u8 = 3;
+        const BASIC: u8 = 7;
+        const MEMORY: u8 = 8;
+        const INVALID_OPERAND: u8 = 11;
+
+        #[test]
+        fn missing_length_precedes_offset_validation() {
+            assert_halt_tag(&[0x5f, 0x19, 0x20], UNDERFLOW);
+        }
+
+        #[test]
+        fn invalid_length_before_base_charge() {
+            assert_halt_budget(&[0x5f, 0x19, 0x5f, 0x20], 7, INVALID_OPERAND);
+        }
+
+        #[test]
+        fn empty_input_still_pays_thirty() {
+            assert_halt_budget(&[0x5f, 0x5f, 0x19, 0x20], 36, BASIC);
+        }
+
+        #[test]
+        fn full_width_length_does_not_wrap_during_rounding() {
+            assert_halt_tag(
+                &[0x67, 255, 255, 255, 255, 255, 255, 255, 255, 0x5f, 0x20],
+                BASIC,
+            );
+        }
+
+        #[test]
+        fn thirty_three_bytes_need_two_words() {
+            assert_halt_budget(&[0x60, 33, 0x5f, 0x20], 46, BASIC);
+        }
+
+        #[test]
+        fn word_charge_precedes_offset_validation() {
+            assert_halt_budget(&[0x60, 32, 0x5f, 0x19, 0x20], 43, BASIC);
+        }
+
+        #[test]
+        fn paid_word_charge_exposes_invalid_offset() {
+            assert_halt_budget(&[0x60, 32, 0x5f, 0x19, 0x20], 44, INVALID_OPERAND);
+        }
+
+        #[test]
+        fn host_offset_beyond_frame_exhausts_memory() {
+            assert_halt_tag(&[0x60, 1, 0x64, 1, 0, 0, 0, 0, 0x20], MEMORY);
+        }
+
+        #[test]
+        fn unaligned_word_requires_second_memory_word() {
+            assert_halt_budget(&[0x60, 32, 0x60, 1, 0x20], 47, MEMORY);
+        }
+
+        #[test]
+        fn saturated_end_is_not_an_empty_range() {
+            assert_halt_tag(
+                &[0x60, 1, 0x67, 255, 255, 255, 255, 255, 255, 255, 255, 0x20],
+                MEMORY,
+            );
+        }
+    }
 }

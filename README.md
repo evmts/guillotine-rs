@@ -191,6 +191,10 @@ both the length and the offset must fit the host index type. An invalid
 operand or unaffordable memory expansion halts the call or constructor
 before it can return or revert.
 
+KECCAK256 charges 30 gas plus six per 32-byte input word, rounding up.
+An empty input ignores the offset. Otherwise, the word charge precedes
+the offset check and memory expansion.
+
 LOG0 through LOG4 still emit topics for empty data and ignore the offset.
 For nonempty data, the byte and topic charges come before the offset
 check and memory expansion. If the transaction halts, all logs roll back.

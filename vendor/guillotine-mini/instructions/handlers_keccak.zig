@@ -3,25 +3,10 @@ const std = @import("std");
 const primitives = @import("primitives");
 const GasConstants = primitives.GasConstants;
 
-/// Helper function to calculate word count (needed for gas calculation)
-inline fn wordCount(bytes: u64) u64 {
-    return (bytes + 31) / 32;
-}
-
-/// Helper function to calculate word-aligned memory size
-inline fn wordAlignedSize(bytes: u64) u32 {
-    const words = wordCount(bytes);
-    return @intCast(words * 32);
-}
-
-/// Helper function for safe u32 addition
-inline fn add_u32(a: u32, b: u32) error{OutOfBounds}!u32 {
-    return std.math.add(u32, a, b) catch return error.OutOfBounds;
-}
-
-/// Calculate KECCAK256 gas cost
-fn keccak256GasCost(data_size: u32) u64 {
-    const words = wordCount(@as(u64, data_size));
+/// Round up without adding 31 to a potentially full-width length.
+/// At most 2^59 words at six gas each fit in a u64, including the base fee.
+fn keccak256GasCost(data_size: u64) u64 {
+    const words = data_size / 32 + @as(u64, @intFromBool(data_size % 32 != 0));
     return GasConstants.Keccak256Gas + words * GasConstants.Keccak256WordGas;
 }
 
@@ -35,10 +20,8 @@ pub fn Handlers(FrameType: type) type {
             const offset = try frame.popStack();
             const size = try frame.popStack();
 
-            // Use centralized gas calculation
-            const size_u32 = std.math.cast(u32, size) orelse return error.OutOfBounds;
-            const gas_cost = keccak256GasCost(size_u32);
-            try frame.consumeGas(gas_cost);
+            const len = std.math.cast(usize, size) orelse return error.InvalidOperandOutOfGas;
+            try frame.consumeGas(keccak256GasCost(len));
 
             // Handle empty data case
             if (size == 0) {
@@ -47,23 +30,18 @@ pub fn Handlers(FrameType: type) type {
                 try frame.pushStack(empty_hash);
                 frame.pc += 1;
             } else {
-                const offset_u32 = std.math.cast(u32, offset) orelse return error.OutOfBounds;
+                // REVM charges for input words before validating a nonempty offset.
+                const start = std.math.cast(usize, offset) orelse return error.InvalidOperandOutOfGas;
+                const end = @as(u64, start) +| len;
+                try frame.consumeMemoryGas(frame.memoryExpansionCost(end));
+                const end32 = std.math.cast(u32, end) orelse return error.MemoryOutOfGas;
+                const aligned = std.math.cast(u32, (@as(u64, end32) + 31) / 32 * 32) orelse return error.MemoryOutOfGas;
+                frame.memory_size = @max(frame.memory_size, aligned);
 
-                // Charge memory expansion to cover [offset, offset+size)
-                const end_addr = @as(u64, offset_u32) + @as(u64, size_u32);
-                const mem_cost = frame.memoryExpansionCost(end_addr);
-                try frame.consumeMemoryGas(mem_cost);
-                const aligned_size = wordAlignedSize(end_addr);
-                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
-
-                // Read data from memory
-                var data = try frame.allocator.alloc(u8, size_u32);
-                // No defer free needed with arena allocator
-
-                var i: u32 = 0;
-                while (i < size_u32) : (i += 1) {
-                    const addr = try add_u32(offset_u32, i);
-                    data[i] = frame.readMemory(addr);
+                // Every byte lies below the checked, representable end of the range.
+                const data = try frame.allocator.alloc(u8, len);
+                for (data, 0..) |*byte, i| {
+                    byte.* = frame.readMemory(@intCast(start + i));
                 }
 
                 // Compute Keccak-256 hash using std library

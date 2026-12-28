@@ -35,7 +35,8 @@
   source ranges before the copy charge and skip destination expansion on
   empty copies, distinguish offset and operand failures, check RETURN and
   REVERT output ranges before setting completion flags, meter LOG data and
-  topics before checking nonempty offsets, propagate constructor
+  topics and KECCAK256 input words before checking nonempty offsets,
+  propagate constructor
   faults and classify deployment collisions and code deposit failures, zero-pad
   incomplete PUSH operands in `bytecode.zig`,
   expose committed deletions through `evm_balance_account_deleted`,

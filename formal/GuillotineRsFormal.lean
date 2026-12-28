@@ -1535,4 +1535,48 @@ theorem identity_success_iff (input : List UInt8) (budget remaining : Nat) :
   unfold identityOutcome
   split <;> simp <;> omega
 
+/-- Metering for opcode 0x20 after both stack reads, independent of the digest. -/
+def hashCharge (len : Nat) : Nat := 30 + 6 * ((len + 31) / 32)
+
+def hashRangeTag (maxIndex nativeLimit len off budget expansion : Nat) : Nat :=
+  if maxIndex < len then 11
+  else if budget < hashCharge len then 7
+  else outputRangeTag maxIndex nativeLimit len off (budget - hashCharge len) expansion
+
+theorem hash_rounding (len : Nat) :
+    hashCharge len = 30 + 6 * (len / 32 + if len % 32 = 0 then 0 else 1) := by
+  unfold hashCharge
+  split <;> omega
+
+theorem hash_charge_fits (len : Nat) (fits : len < 2^64) :
+    hashCharge len < 2^63 := by
+  unfold hashCharge
+  omega
+
+theorem hash_empty_charge (maxIndex nativeLimit off budget expansion : Nat) :
+    hashRangeTag maxIndex nativeLimit 0 off budget expansion =
+      if budget < 30 then 7 else 0 := by
+  simp [hashRangeTag, hashCharge, output_range_empty]
+
+theorem hash_basic_failure (maxIndex nativeLimit len off budget expansion : Nat) :
+    hashRangeTag maxIndex nativeLimit len off budget expansion = 7 ↔
+      len ≤ maxIndex ∧ budget < hashCharge len := by
+  unfold hashRangeTag outputRangeTag
+  repeat' first | split | omega
+
+theorem hash_nonempty_budget (maxIndex nativeLimit len off budget expansion : Nat)
+    (nonempty : 0 < len) :
+    hashRangeTag maxIndex nativeLimit len off budget expansion = 0 ↔
+      len ≤ maxIndex ∧ off ≤ maxIndex ∧ hashCharge len + expansion ≤ budget ∧
+      (off + len + 31) / 32 * 32 ≤ nativeLimit := by
+  unfold hashRangeTag outputRangeTag
+  repeat' first | split | omega
+
+theorem hash_read_fits (maxIndex nativeLimit len off budget expansion i : Nat)
+    (ok : hashRangeTag maxIndex nativeLimit len off budget expansion = 0)
+    (inside : i < len) :
+    off + i < nativeLimit := by
+  have h := (hash_nonempty_budget maxIndex nativeLimit len off budget expansion (by omega)).mp ok
+  omega
+
 end GuillotineRsFormal
