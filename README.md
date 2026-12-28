@@ -191,6 +191,10 @@ both the length and the offset must fit the host index type. An invalid
 operand or unaffordable memory expansion halts the call or constructor
 before it can return or revert.
 
+LOG0 through LOG4 still emit topics for empty data and ignore the offset.
+For nonempty data, the byte and topic charges come before the offset
+check and memory expansion. If the transaction halts, all logs roll back.
+
 In an outer call, an active precompile takes priority over stored code at
 the destination. A precompile that reports insufficient gas yields
 `OutOfGas(Precompile)`. The identity precompile copies its input for
@@ -273,7 +277,7 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 149 theorems across 3 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, MCOPY rounding, padded copy charges, output bounds, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 153 theorems across 3 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, MCOPY rounding, padded copy charges, output bounds, log costs and ranges, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |

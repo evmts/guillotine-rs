@@ -834,4 +834,67 @@ mod tests {
             assert_halt_tag(&[0x5f, 0x19, 0xfd], 3);
         }
     }
+
+    mod log_halts {
+        use super::{assert_halt_budget, assert_halt_tag};
+
+        const UNDERFLOW: u8 = 3;
+        const BASIC: u8 = 7;
+        const MEMORY: u8 = 8;
+        const INVALID_OPERAND: u8 = 11;
+
+        #[test]
+        fn missing_length_precedes_offset_conversion() {
+            assert_halt_tag(&[0x5f, 0x19, 0xa0], UNDERFLOW);
+        }
+
+        #[test]
+        fn length_conversion_precedes_missing_topics_and_charge() {
+            assert_halt_budget(&[0x5f, 0x19, 0x5f, 0xa4], 7, INVALID_OPERAND);
+        }
+
+        #[test]
+        fn overflowing_data_charge_cannot_wrap_to_zero() {
+            // 2^61 bytes at 8 gas per byte.
+            assert_halt_tag(&[0x67, 0x20, 0, 0, 0, 0, 0, 0, 0, 0x5f, 0xa0], BASIC);
+        }
+
+        #[test]
+        fn empty_event_still_pays_topic_cost() {
+            assert_halt_budget(&[0x5f, 0x5f, 0x5f, 0x19, 0xa1], 758, BASIC);
+        }
+
+        #[test]
+        fn exact_charge_for_empty_event_reaches_topic_underflow() {
+            assert_halt_budget(&[0x5f, 0x5f, 0x19, 0xa1], 757, UNDERFLOW);
+        }
+
+        #[test]
+        fn insufficient_byte_charge_masks_invalid_offset() {
+            assert_halt_budget(&[0x60, 1, 0x5f, 0x19, 0xa0], 390, BASIC);
+        }
+
+        #[test]
+        fn exact_byte_charge_exposes_invalid_offset() {
+            assert_halt_budget(&[0x60, 1, 0x5f, 0x19, 0xa0], 391, INVALID_OPERAND);
+        }
+
+        #[test]
+        fn representable_offset_beyond_native_space_needs_expansion() {
+            assert_halt_tag(&[0x60, 1, 0x64, 1, 0, 0, 0, 0, 0xa0], MEMORY);
+        }
+
+        #[test]
+        fn saturated_end_never_wraps_into_the_first_word() {
+            assert_halt_tag(
+                &[0x60, 2, 0x67, 255, 255, 255, 255, 255, 255, 255, 255, 0xa0],
+                MEMORY,
+            );
+        }
+
+        #[test]
+        fn expansion_precedes_missing_fourth_topic() {
+            assert_halt_budget(&[0x5f, 0x5f, 0x5f, 0x60, 1, 0x5f, 0xa4], 1896, MEMORY);
+        }
+    }
 }

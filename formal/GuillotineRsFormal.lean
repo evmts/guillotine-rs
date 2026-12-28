@@ -1287,6 +1287,42 @@ theorem output_read_fits (maxIndex nativeLimit len off budget expansion i : Nat)
   have h := (output_range_nonempty maxIndex nativeLimit len off budget expansion (by omega)).mp ok
   omega
 
+/-- LOG0 through LOG4 after the static and two range stack checks.
+    Pay for topics and bytes before checking the range. Zero permits
+    reading the topics, which can still fail with stack underflow. -/
+def logCharge (topics len : Nat) : Nat := 375 + 375 * topics + 8 * len
+
+def logRangeTag (maxIndex nativeLimit topics len off budget expansion : Nat) : Nat :=
+  if maxIndex < len then 11
+  else if budget < logCharge topics len then 7
+  else outputRangeTag maxIndex nativeLimit len off (budget - logCharge topics len) expansion
+
+theorem log_empty_charge (maxIndex nativeLimit topics off budget expansion : Nat) :
+    logRangeTag maxIndex nativeLimit topics 0 off budget expansion =
+      if budget < 375 + 375 * topics then 7 else 0 := by
+  simp [logRangeTag, logCharge, output_range_empty]
+
+theorem log_basic_failure (maxIndex nativeLimit topics len off budget expansion : Nat) :
+    logRangeTag maxIndex nativeLimit topics len off budget expansion = 7 ↔
+      len ≤ maxIndex ∧ budget < logCharge topics len := by
+  unfold logRangeTag outputRangeTag
+  repeat' first | split | omega
+
+theorem log_nonempty_budget (maxIndex nativeLimit topics len off budget expansion : Nat)
+    (nonempty : 0 < len) :
+    logRangeTag maxIndex nativeLimit topics len off budget expansion = 0 ↔
+      len ≤ maxIndex ∧ off ≤ maxIndex ∧ logCharge topics len + expansion ≤ budget ∧
+      (off + len + 31) / 32 * 32 ≤ nativeLimit := by
+  unfold logRangeTag outputRangeTag
+  repeat' first | split | omega
+
+theorem log_read_fits (maxIndex nativeLimit topics len off budget expansion i : Nat)
+    (ok : logRangeTag maxIndex nativeLimit topics len off budget expansion = 0)
+    (inside : i < len) :
+    off + i < nativeLimit := by
+  have h := (log_nonempty_budget maxIndex nativeLimit topics len off budget expansion (by omega)).mp ok
+  omega
+
 /-- RETURNDATACOPY after activation and stack checks. The return buffer
     length fits a machine word. A zero tag admits the memory phase. -/
 def returnCopyTag (maxIndex size src len dest budget cost : Nat) : Nat :=

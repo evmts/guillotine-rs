@@ -4,23 +4,10 @@ const primitives = @import("primitives");
 const GasConstants = primitives.GasConstants;
 const call_result = @import("../call_result.zig");
 
-/// Calculate LOG operation gas cost
-inline fn logGasCost(topic_count: u8, data_size: u32) u64 {
-    const base_cost = GasConstants.LogGas;
-    const topic_cost = @as(u64, topic_count) * GasConstants.LogTopicGas;
-    const data_cost = @as(u64, data_size) * GasConstants.LogDataGas;
-    return base_cost + topic_cost + data_cost;
-}
-
-/// Calculate word count (32-byte words)
-inline fn wordCount(bytes: u64) u64 {
-    return (bytes + 31) / 32;
-}
-
-/// Calculate word-aligned memory size for EVM compliance
-inline fn wordAlignedSize(bytes: u64) u32 {
-    const words = wordCount(bytes);
-    return @intCast(words * 32);
+/// A charge above u64 also exceeds any frame's signed gas balance.
+inline fn logGasCost(topic_count: u8, data_size: u64) u64 {
+    const topics = @as(u64, topic_count) * GasConstants.LogTopicGas;
+    return (GasConstants.LogGas + topics) +| (data_size *| GasConstants.LogDataGas);
 }
 
 /// Handlers struct - provides log operation handlers for a Frame type
@@ -38,17 +25,20 @@ pub fn Handlers(FrameType: type) type {
             const offset = try frame.popStack();
             const length = try frame.popStack();
 
-            // Gas cost + memory expansion for log data
-            const off_u32 = std.math.cast(u32, offset) orelse return error.OutOfBounds;
-            const length_u32 = std.math.cast(u32, length) orelse return error.OutOfBounds;
-            const log_cost = logGasCost(topic_count, length_u32);
-            try frame.consumeGas(log_cost);
-            if (length_u32 > 0) {
-                const end_bytes: u64 = @as(u64, off_u32) + @as(u64, length_u32);
-                const mem_cost = frame.memoryExpansionCost(end_bytes);
-                try frame.consumeMemoryGas(mem_cost);
-                const aligned = wordAlignedSize(end_bytes);
-                if (aligned > frame.memory_size) frame.memory_size = aligned;
+            // REVM charges for topics and data before reading a nonempty
+            // offset. Empty logs still pay for and emit their topics.
+            const len = std.math.cast(usize, length) orelse return error.InvalidOperandOutOfGas;
+            try frame.consumeGas(logGasCost(topic_count, len));
+            var start: u32 = 0;
+            if (len != 0) {
+                const off = std.math.cast(usize, offset) orelse return error.InvalidOperandOutOfGas;
+                const end = @as(u64, off) +| len;
+                try frame.consumeMemoryGas(frame.memoryExpansionCost(end));
+
+                const end32 = std.math.cast(u32, end) orelse return error.MemoryOutOfGas;
+                const aligned = std.math.cast(u32, (@as(u64, end32) + 31) / 32 * 32) orelse return error.MemoryOutOfGas;
+                frame.memory_size = @max(frame.memory_size, aligned);
+                start = @intCast(off);
             }
 
             const evm = frame.getEvm();
@@ -63,14 +53,11 @@ pub fn Handlers(FrameType: type) type {
 
             // Read data from memory
             var data_slice: []u8 = &[_]u8{};
-            if (length_u32 > 0) {
-                const alloc = evm.arena.allocator();
-                const buf = try alloc.alloc(u8, length_u32);
-                var idx: u32 = 0;
-                while (idx < length_u32) : (idx += 1) {
-                    buf[idx] = frame.readMemory(off_u32 + idx);
+            if (len != 0) {
+                data_slice = try evm.arena.allocator().alloc(u8, len);
+                for (data_slice, 0..) |*byte, i| {
+                    byte.* = frame.readMemory(start + @as(u32, @intCast(i)));
                 }
-                data_slice = buf;
             }
 
             // Allocate topics in arena and copy (reverse order if needed)

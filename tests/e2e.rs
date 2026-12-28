@@ -4049,6 +4049,158 @@ mod transaction_accounting {
             }
         }
 
+        mod log_ranges {
+            use super::*;
+            use revm::context::result::OutOfGasError::{Basic, InvalidOperand, Memory};
+
+            fn program(topics: u8, length: U256, offset: U256) -> Vec<u8> {
+                let mut code = Vec::new();
+                for topic in (1..=topics).rev() {
+                    code.extend([0x60, topic]);
+                }
+                for operand in [length, offset] {
+                    code.push(0x7f);
+                    code.extend_from_slice(&operand.to_be_bytes::<32>());
+                }
+                code.push(0xa0 + topics);
+                code
+            }
+
+            // Two range pushes, one push per topic, LOG base and topic charges.
+            fn fixed(topics: u8) -> u64 {
+                381 + 378 * u64::from(topics)
+            }
+
+            #[test]
+            fn empty_logs_ignore_offset_and_preserve_topics_at_exact_cost() {
+                for n in 0..=4 {
+                    let code = program(n, U256::ZERO, U256::MAX);
+                    let mut tx = call();
+                    tx.gas_limit = 21_000 + fixed(n);
+                    let got = compare(database(&code), tx, SpecId::CANCUN, MINER);
+                    let log = &got.result.logs()[0];
+                    assert_eq!(log.address, CONTRACT);
+                    assert_eq!(log.data.topics().len(), n as usize);
+                    assert!(log.data.data.is_empty());
+                    assert_eq!(got.result.gas_used(), 21_000 + fixed(n));
+                }
+            }
+
+            #[test]
+            fn length_conversion_precedes_the_log_charge() {
+                for n in 0..=4 {
+                    exhausted(
+                        &program(n, U256::MAX, U256::ZERO),
+                        6 + 3 * u64::from(n),
+                        InvalidOperand,
+                    );
+                }
+            }
+
+            #[test]
+            fn wide_byte_costs_exhaust_basic_gas_without_wrapping() {
+                for n in 0..=4 {
+                    for len in [1u64 << 32, 1 << 61, u64::MAX] {
+                        exhausted(&program(n, U256::from(len), U256::MAX), 5000, Basic);
+                    }
+                }
+            }
+
+            #[test]
+            fn log_charge_precedes_nonempty_offset_conversion() {
+                for n in 0..=4 {
+                    let code = program(n, U256::from(1), U256::MAX);
+                    exhausted(&code, fixed(n) + 7, Basic);
+                    exhausted(&code, fixed(n) + 8, InvalidOperand);
+                }
+            }
+
+            #[test]
+            fn unpayable_end_offsets_are_memory_halts() {
+                for n in 0..=4 {
+                    for off in [u32::MAX as u64, 1 << 32, u64::MAX] {
+                        exhausted(&program(n, U256::from(2), U256::from(off)), 5000, Memory);
+                    }
+                }
+            }
+
+            #[test]
+            fn expansion_includes_word_rounding_and_quadratic_term() {
+                for n in 0..=4 {
+                    for len in [1u64, 32, 33, 704, 705, 736, 737] {
+                        let code = program(n, U256::from(len), U256::ZERO);
+                        let words = len.div_ceil(32);
+                        let cost = fixed(n) + 8 * len + 3 * words + words * words / 512;
+                        exhausted(&code, cost - 1, Memory);
+                        let mut tx = call();
+                        tx.gas_limit = 21_000 + cost;
+                        let got = compare(database(&code), tx, SpecId::CANCUN, MINER);
+                        assert_eq!(got.result.logs()[0].data.data.len() as u64, len);
+                    }
+                }
+            }
+
+            #[test]
+            fn topic_underflow_follows_data_and_expansion_checks() {
+                for n in 1..=4 {
+                    let mut code = program(0, U256::from(1), U256::ZERO);
+                    *code.last_mut().unwrap() += n;
+                    let charge = 389 + 375 * u64::from(n);
+                    exhausted(&code, charge - 1, Basic);
+                    exhausted(&code, charge, Memory);
+                    halt(&code, HaltReason::StackUnderflow);
+                }
+            }
+
+            #[test]
+            fn existing_memory_mixes_with_zero_filled_log_data() {
+                for n in 0..=4 {
+                    let mut code = vec![0x61, 0xab, 0xcd, 0x60, 0, 0x52];
+                    code.extend(program(n, U256::from(4), U256::from(29)));
+                    let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                    assert_eq!(got.result.logs()[0].data.data.as_ref(), [0, 0xab, 0xcd, 0]);
+                }
+            }
+
+            #[test]
+            fn later_failure_discards_earlier_logs() {
+                for n in 0..=4 {
+                    let mut code = program(n, U256::from(2), U256::ZERO);
+                    code.extend(program(n, U256::from(1), U256::MAX));
+                    exhausted(&code, 5000, InvalidOperand);
+                    let tx = exceptional_creations::deploy(&code, 5000);
+                    exceptional_creations::check(
+                        database(&[]),
+                        tx,
+                        HaltReason::OutOfGas(InvalidOperand),
+                    );
+                }
+            }
+
+            #[test]
+            fn log_call_and_deployment_matrix_matches_revm() {
+                let words = [
+                    U256::ZERO,
+                    U256::from(1),
+                    U256::from(33),
+                    U256::from(u32::MAX),
+                    U256::from(1u64 << 32),
+                    U256::from(u64::MAX),
+                    U256::MAX,
+                ];
+                for n in 0..=4 {
+                    for length in words {
+                        for offset in words {
+                            let code = program(n, length, offset);
+                            compare(database(&code), call(), SpecId::CANCUN, MINER);
+                            let tx = exceptional_creations::deploy(&code, 20_000);
+                            compare(database(&[]), tx, SpecId::CANCUN, MINER);
+                        }
+                    }
+                }
+            }
+        }
+
         mod returndata_copy {
             use super::*;
             use revm::context::result::OutOfGasError::{Basic, InvalidOperand, Memory};
