@@ -36,6 +36,7 @@
   empty copies, distinguish offset and operand failures, check RETURN and
   REVERT output ranges before setting completion flags, meter LOG data and
   topics and KECCAK256 input words before checking nonempty offsets,
+  enforce the Shanghai CREATE and CREATE2 input limit before expansion,
   propagate constructor
   faults and classify deployment collisions and code deposit failures, zero-pad
   incomplete PUSH operands in `bytecode.zig`,

@@ -961,4 +961,76 @@ mod tests {
             );
         }
     }
+
+    mod creation_halts {
+        use super::{assert_deployment_tag, assert_halt_budget, assert_halt_tag};
+
+        const STACK: u8 = 3;
+        const BASIC: u8 = 7;
+        const MEMORY: u8 = 8;
+        const INVALID_OPERAND: u8 = 11;
+        const INITCODE_LIMIT: u8 = 16;
+
+        #[test]
+        fn create_rejects_the_first_oversized_byte() {
+            assert_halt_tag(&[0x61, 0xc0, 1, 0x5f, 0x5f, 0xf0], INITCODE_LIMIT);
+        }
+
+        #[test]
+        fn constructor_exposes_the_same_limit_tag() {
+            assert_deployment_tag(
+                &[0x5f, 0x61, 0xc0, 1, 0x5f, 0x5f, 0xf5],
+                100_000,
+                false,
+                INITCODE_LIMIT,
+            );
+        }
+
+        #[test]
+        fn limit_precedes_missing_salt_and_word_cost() {
+            assert_halt_budget(&[0x61, 0xc0, 1, 0x5f, 0x5f, 0xf5], 7, INITCODE_LIMIT);
+        }
+
+        #[test]
+        fn wide_length_precedes_limit_and_salt() {
+            assert_halt_tag(&[0x5f, 0x19, 0x5f, 0x5f, 0xf5], INVALID_OPERAND);
+        }
+
+        #[test]
+        fn empty_input_skips_offset_and_requires_salt() {
+            assert_halt_tag(&[0x5f, 0x5f, 0x19, 0x5f, 0xf5], STACK);
+        }
+
+        #[test]
+        fn initcode_word_fee_precedes_offset() {
+            // PUSH1, PUSH0, NOT and PUSH0 cost ten. 33 bytes cost four.
+            assert_halt_budget(&[0x60, 33, 0x5f, 0x19, 0x5f, 0xf0], 13, BASIC);
+        }
+
+        #[test]
+        fn fully_paid_initcode_exposes_invalid_offset() {
+            assert_halt_budget(&[0x60, 33, 0x5f, 0x19, 0x5f, 0xf0], 14, INVALID_OPERAND);
+        }
+
+        #[test]
+        fn end_beyond_a_host_index_fails_memory() {
+            assert_halt_tag(
+                &[
+                    0x60, 1, 0x67, 255, 255, 255, 255, 255, 255, 255, 255, 0x5f, 0xf0,
+                ],
+                MEMORY,
+            );
+        }
+
+        #[test]
+        fn exact_initcode_limit_charges_for_expansion() {
+            // Seven gas for pushes and 1536 words at two gas per word.
+            assert_halt_budget(&[0x61, 0xc0, 0, 0x5f, 0x5f, 0xf0], 3079, MEMORY);
+        }
+
+        #[test]
+        fn create2_checks_expansion_before_missing_salt() {
+            assert_halt_budget(&[0x60, 1, 0x5f, 0x5f, 0xf5], 9, MEMORY);
+        }
+    }
 }

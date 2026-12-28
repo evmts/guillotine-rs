@@ -846,6 +846,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 error.SstoreSentryOutOfGas => .sstore_sentry_out_of_gas,
                 error.ReturnDataOutOfOffset => .return_data_out_of_offset,
                 error.InvalidOperandOutOfGas => .invalid_operand_out_of_gas,
+                error.CreateInitCodeSizeLimit => .initcode_too_large,
                 error.OpcodeNotFound => .opcode_not_found,
                 error.InvalidOpcode => CallResult.Halt.invalidOpcode(op, fault.gas_remaining),
                 error.InvalidJump => .invalid_jump,

@@ -191,6 +191,11 @@ both the length and the offset must fit the host index type. An invalid
 operand or unaffordable memory expansion halts the call or constructor
 before it can return or revert.
 
+From Shanghai onward, CREATE and CREATE2 halt the executing frame with
+`CreateInitCodeSizeLimit` if the input exceeds 49,152 bytes. Within that
+limit each 32-byte word costs two gas, including a partial word. Empty
+input ignores the offset. CREATE2 checks the salt after memory expansion.
+
 KECCAK256 charges 30 gas plus six per 32-byte input word, rounding up.
 An empty input ignores the offset. Otherwise, the word charge precedes
 the offset check and memory expansion.

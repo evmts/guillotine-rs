@@ -581,6 +581,7 @@ where
                 13 => Some(HaltReason::CreateContractStartingWithEF),
                 14 => Some(HaltReason::CreateContractSizeLimit),
                 15 => Some(HaltReason::OutOfGas(OutOfGasError::Precompile)),
+                16 => Some(HaltReason::CreateInitCodeSizeLimit),
                 _ => return Err(EvmAdapterError::Ffi("evm_halt_reason")),
             };
             if let Some(reason) = halt {

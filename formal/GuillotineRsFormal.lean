@@ -1579,4 +1579,52 @@ theorem hash_read_fits (maxIndex nativeLimit len off budget expansion i : Nat)
   have h := (hash_nonempty_budget maxIndex nativeLimit len off budget expansion (by omega)).mp ok
   omega
 
+/-- Initial range checks for CREATE and CREATE2. The salt and creation
+    charges are considered only after a zero result from this stage. -/
+def initRangeTag (shanghai : Bool) (maxIndex nativeLimit len off budget expansion : Nat) : Nat :=
+  let fee := if shanghai then 2 * ((len + 31) / 32) else 0
+  if maxIndex < len then 11
+  else if shanghai = true ∧ 49152 < len then 16
+  else if budget < fee then 7
+  else outputRangeTag maxIndex nativeLimit len off (budget - fee) expansion
+
+theorem init_range_empty (shanghai : Bool) (maxIndex nativeLimit off budget expansion : Nat) :
+    initRangeTag shanghai maxIndex nativeLimit 0 off budget expansion = 0 := by
+  cases shanghai <;> simp [initRangeTag, output_range_empty]
+
+theorem init_range_before_shanghai (maxIndex nativeLimit len off budget expansion : Nat) :
+    initRangeTag false maxIndex nativeLimit len off budget expansion =
+      outputRangeTag maxIndex nativeLimit len off budget expansion := by
+  simp [initRangeTag, outputRangeTag]
+  omega
+
+theorem init_size_halt_iff (maxIndex nativeLimit len off budget expansion : Nat) :
+    initRangeTag true maxIndex nativeLimit len off budget expansion = 16 ↔
+      49152 < len ∧ len ≤ maxIndex := by
+  simp [initRangeTag, outputRangeTag]
+  repeat' first | split | omega
+
+theorem init_range_fee_bound (len : Nat) (allowed : len ≤ 49152) :
+    2 * ((len + 31) / 32) ≤ 3072 := by omega
+
+theorem init_paid_range (maxIndex nativeLimit len off budget expansion : Nat)
+    (nonempty : 0 < len) :
+    initRangeTag true maxIndex nativeLimit len off budget expansion = 0 ↔
+      len ≤ maxIndex ∧ len ≤ 49152 ∧ off ≤ maxIndex ∧
+      2 * ((len + 31) / 32) + expansion ≤ budget ∧
+      (off + len + 31) / 32 * 32 ≤ nativeLimit := by
+  simp [initRangeTag, outputRangeTag, Nat.ne_of_gt nonempty]
+  repeat' first | split | omega
+
+theorem init_read_fits (shanghai : Bool) (maxIndex nativeLimit len off budget expansion i : Nat)
+    (ok : initRangeTag shanghai maxIndex nativeLimit len off budget expansion = 0)
+    (inside : i < len) : off + i < nativeLimit := by
+  cases shanghai with
+  | false =>
+    rw [init_range_before_shanghai] at ok
+    exact output_read_fits maxIndex nativeLimit len off budget expansion i ok inside
+  | true =>
+    have h := (init_paid_range maxIndex nativeLimit len off budget expansion (by omega)).mp ok
+    omega
+
 end GuillotineRsFormal

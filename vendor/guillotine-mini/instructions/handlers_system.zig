@@ -54,6 +54,39 @@ pub fn Handlers(FrameType: type) type {
             return std.math.add(u32, a, b) catch return error.OutOfBounds;
         }
 
+        const InitRange = struct {
+            start: u32 = 0,
+            len: u32 = 0,
+
+            fn read(self: InitRange, frame: *FrameType) FrameType.EvmError![]const u8 {
+                if (self.len == 0) return &.{};
+                const code = try frame.allocator.alloc(u8, self.len);
+                for (code, 0..) |*byte, i| {
+                    byte.* = frame.readMemory(@intCast(self.start + i));
+                }
+                return code;
+            }
+        };
+
+        // REVM validates the length and pays EIP-3860 before using a nonempty
+        // offset. Both operations expand memory before CREATE2 reads its salt.
+        fn initRange(frame: *FrameType, offset: u256, length: u256) FrameType.EvmError!InitRange {
+            const len = std.math.cast(usize, length) orelse return error.InvalidOperandOutOfGas;
+            if (len == 0) return .{};
+            if (frame.hardfork.isAtLeast(.SHANGHAI)) {
+                if (len > GasConstants.MaxInitcodeSize) return error.CreateInitCodeSizeLimit;
+                try frame.consumeGas(frame.initCodeGasCost(@intCast(len)));
+            }
+
+            const start = std.math.cast(usize, offset) orelse return error.InvalidOperandOutOfGas;
+            const end = @as(u64, start) +| len;
+            try frame.consumeMemoryGas(frame.memoryExpansionCost(end));
+            const end32 = std.math.cast(u32, end) orelse return error.MemoryOutOfGas;
+            const aligned = std.math.cast(u32, (@as(u64, end32) + 31) / 32 * 32) orelse return error.MemoryOutOfGas;
+            frame.memory_size = @max(frame.memory_size, aligned);
+            return .{ .start = @intCast(start), .len = @intCast(len) };
+        }
+
         /// CREATE opcode (0xf0) - Create a new contract
         pub fn create(frame: *FrameType) FrameType.EvmError!void {
             // EIP-214: CREATE cannot be executed in static call context
@@ -65,29 +98,9 @@ pub fn Handlers(FrameType: type) type {
             const value = try frame.popStack();
             const offset = try frame.popStack();
             const length = try frame.popStack();
-
-            const len = std.math.cast(u32, length) orelse return error.OutOfBounds;
-            try frame.consumeGas(frame.initCodeGasCost(len));
-            const start: u32 = if (len == 0) 0 else std.math.cast(u32, offset) orelse return error.OutOfBounds;
-            const end_bytes = @as(u64, start) + len;
-            try frame.consumeMemoryGas(frame.memoryExpansionCost(end_bytes));
+            const range = try initRange(frame, offset, length);
             try frame.consumeGas(GasConstants.CreateGas);
-
-            var init_code: []const u8 = &.{};
-            if (len > 0) {
-                const off = start;
-                // Update logical memory size
-                const aligned = wordAlignedSize(end_bytes);
-                if (aligned > frame.memory_size) frame.memory_size = aligned;
-
-                const code = try frame.allocator.alloc(u8, len);
-                var j: u32 = 0;
-                while (j < len) : (j += 1) {
-                    const addr = try add_u32(off, j);
-                    code[j] = frame.readMemory(addr);
-                }
-                init_code = code;
-            }
+            const init_code = try range.read(frame);
 
             const evm = frame.getEvm();
 
@@ -677,30 +690,10 @@ pub fn Handlers(FrameType: type) type {
             const value = try frame.popStack();
             const offset = try frame.popStack();
             const length = try frame.popStack();
+            const range = try initRange(frame, offset, length);
             const salt = try frame.popStack();
-
-            const len = std.math.cast(u32, length) orelse return error.OutOfBounds;
-            try frame.consumeGas(frame.initCodeGasCost(len));
-            const start: u32 = if (len == 0) 0 else std.math.cast(u32, offset) orelse return error.OutOfBounds;
-            const end_bytes = @as(u64, start) + len;
-            try frame.consumeMemoryGas(frame.memoryExpansionCost(end_bytes));
-            try frame.consumeGas(GasConstants.CreateGas + wordCount(len) * GasConstants.Keccak256WordGas);
-
-            var init_code: []const u8 = &.{};
-            if (len > 0) {
-                const off = start;
-                // Update logical memory size
-                const aligned = wordAlignedSize(end_bytes);
-                if (aligned > frame.memory_size) frame.memory_size = aligned;
-
-                const code = try frame.allocator.alloc(u8, len);
-                var j: u32 = 0;
-                while (j < len) : (j += 1) {
-                    const addr = try add_u32(off, j);
-                    code[j] = frame.readMemory(addr);
-                }
-                init_code = code;
-            }
+            try frame.consumeGas(GasConstants.CreateGas + wordCount(range.len) * GasConstants.Keccak256WordGas);
+            const init_code = try range.read(frame);
 
             // Calculate available gas
             const remaining_gas = @as(u64, @intCast(@max(frame.gas_remaining, 0)));

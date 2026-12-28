@@ -4049,6 +4049,157 @@ mod transaction_accounting {
             }
         }
 
+        mod creation_ranges {
+            use super::*;
+            use revm::context::result::OutOfGasError::{Basic, InvalidOperand, Memory};
+
+            const CREATE: u8 = 0xf0;
+            const CREATE2: u8 = 0xf5;
+
+            // Push the salt first. REVM consumes it only after processing the range.
+            fn program(op: u8, len: U256, offset: U256) -> Vec<u8> {
+                let mut code = Vec::new();
+                if op == CREATE2 {
+                    code.extend([0x60, 1]);
+                }
+                for arg in [len, offset] {
+                    code.push(0x7f);
+                    code.extend_from_slice(&arg.to_be_bytes::<32>());
+                }
+                code.extend([0x60, 0, op]);
+                code
+            }
+
+            #[test]
+            fn full_width_length_precedes_the_fork_limit() {
+                for op in [CREATE, CREATE2] {
+                    halt(
+                        &program(op, U256::MAX, U256::ZERO),
+                        HaltReason::OutOfGas(InvalidOperand),
+                    );
+                }
+            }
+
+            #[test]
+            fn oversized_initcode_halts_the_creator() {
+                for op in [CREATE, CREATE2] {
+                    halt(
+                        &program(op, U256::from(49_153), U256::ZERO),
+                        HaltReason::CreateInitCodeSizeLimit,
+                    );
+                }
+            }
+
+            #[test]
+            fn size_limit_precedes_invalid_offset() {
+                for op in [CREATE, CREATE2] {
+                    halt(
+                        &program(op, U256::from(1u64 << 32), U256::MAX),
+                        HaltReason::CreateInitCodeSizeLimit,
+                    );
+                }
+            }
+
+            #[test]
+            fn shanghai_activates_the_limit() {
+                for op in [CREATE, CREATE2] {
+                    let code = program(op, U256::from(49_153), U256::MAX);
+                    check_opcode_failure(
+                        &code,
+                        SpecId::MERGE,
+                        HaltReason::OutOfGas(InvalidOperand),
+                    );
+                    check_opcode_failure(
+                        &code,
+                        SpecId::SHANGHAI,
+                        HaltReason::CreateInitCodeSizeLimit,
+                    );
+                }
+            }
+
+            #[test]
+            fn exact_limit_still_reaches_creation() {
+                for op in [CREATE, CREATE2] {
+                    let code = program(op, U256::from(49_152), U256::ZERO);
+                    let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                    assert!(got.result.is_success());
+                    assert_eq!(got.state[&CONTRACT].info.nonce, 1);
+                }
+            }
+
+            #[test]
+            fn empty_initcode_ignores_wide_offsets() {
+                for op in [CREATE, CREATE2] {
+                    let code = program(op, U256::ZERO, U256::MAX);
+                    let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                    assert!(got.result.is_success());
+                }
+            }
+
+            #[test]
+            fn two_word_fee_precedes_invalid_offset() {
+                for (op, pushes) in [(CREATE, 9), (CREATE2, 12)] {
+                    let code = program(op, U256::from(33), U256::MAX);
+                    exhausted(&code, pushes + 3, Basic);
+                    exhausted(&code, pushes + 4, InvalidOperand);
+                }
+            }
+
+            #[test]
+            fn host_width_offset_fails_expansion() {
+                for op in [CREATE, CREATE2] {
+                    for offset in [1u64 << 32, u64::MAX] {
+                        exhausted(
+                            &program(op, U256::from(1), U256::from(offset)),
+                            5000,
+                            Memory,
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn create2_reads_salt_after_memory_expansion() {
+                let code = [0x60, 1, 0x60, 0, 0x60, 0, CREATE2];
+                exhausted(&code, 10, Basic);
+                exhausted(&code, 11, Memory);
+                halt(&code, HaltReason::StackUnderflow);
+            }
+
+            #[test]
+            fn calls_and_constructors_agree_on_creation_ranges() {
+                let lengths = [
+                    U256::ZERO,
+                    U256::from(1),
+                    U256::from(33),
+                    U256::from(49_152),
+                    U256::from(49_153),
+                    U256::from(u64::MAX),
+                    U256::MAX,
+                ];
+                let offsets = [
+                    U256::ZERO,
+                    U256::from(31),
+                    U256::from(u32::MAX),
+                    U256::from(1u64 << 32),
+                    U256::from(u64::MAX),
+                    U256::MAX,
+                ];
+                for op in [CREATE, CREATE2] {
+                    for len in lengths {
+                        for offset in offsets {
+                            let code = program(op, len, offset);
+                            let mut tx = call();
+                            tx.gas_limit = 41_000;
+                            compare(database(&code), tx, SpecId::CANCUN, MINER);
+                            let tx = exceptional_creations::deploy(&code, 20_000);
+                            compare(database(&[]), tx, SpecId::CANCUN, MINER);
+                        }
+                    }
+                }
+            }
+        }
+
         mod hash_ranges {
             use super::*;
             use revm::context::result::OutOfGasError::{Basic, InvalidOperand, Memory};
