@@ -33,7 +33,8 @@
   destination checks for CALLDATACOPY, CODECOPY and EXTCODECOPY,
   validate RETURNDATACOPY
   source ranges before the copy charge and skip destination expansion on
-  empty copies, distinguish offset and operand failures, propagate constructor
+  empty copies, distinguish offset and operand failures, check RETURN and
+  REVERT output ranges before setting completion flags, propagate constructor
   faults and classify deployment collisions and code deposit failures, zero-pad
   incomplete PUSH operands in `bytecode.zig`,
   expose committed deletions through `evm_balance_account_deleted`,

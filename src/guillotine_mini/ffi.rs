@@ -734,7 +734,7 @@ mod tests {
     }
     #[test]
     fn halt_non_jump_overflow_is_not_invalid_jump() {
-        assert_halt_tag(&[0x60, 1, 0x5f, 0x19, 0xf3], 0);
+        assert_halt_tag(&[0x60, 1, 0x5f, 0x19, 0xf3], 11);
     }
 
     #[test]
@@ -772,6 +772,66 @@ mod tests {
             let handle = evm_create(b"Cancun".as_ptr(), 6, 0);
             assert!(!handle.is_null(), "Failed to create EVM handle");
             evm_destroy(handle);
+        }
+    }
+
+    mod output_halts {
+        use super::{assert_halt_budget, assert_halt_tag};
+
+        const MEMORY: u8 = 8;
+        const INVALID_OPERAND: u8 = 11;
+
+        #[test]
+        fn revert_offset_is_invalid_even_after_writing_storage() {
+            assert_halt_tag(
+                &[0x60, 1, 0x5f, 0x55, 0x60, 1, 0x5f, 0x19, 0xfd],
+                INVALID_OPERAND,
+            );
+        }
+
+        #[test]
+        fn return_length_does_not_truncate_to_a_host_word() {
+            assert_halt_tag(&[0x5f, 0x19, 0x5f, 0xf3], INVALID_OPERAND);
+        }
+
+        #[test]
+        fn revert_length_does_not_truncate_to_a_host_word() {
+            assert_halt_tag(&[0x5f, 0x19, 0x5f, 0xfd], INVALID_OPERAND);
+        }
+
+        #[test]
+        fn return_end_one_past_the_native_limit() {
+            assert_halt_tag(&[0x60, 1, 0x63, 0xff, 0xff, 0xff, 0xff, 0xf3], MEMORY);
+        }
+
+        #[test]
+        fn revert_end_beyond_the_native_limit() {
+            assert_halt_tag(&[0x60, 2, 0x63, 0xff, 0xff, 0xff, 0xff, 0xfd], MEMORY);
+        }
+
+        #[test]
+        fn invalid_offset_precedes_unaffordable_return_expansion() {
+            assert_halt_tag(&[0x64, 1, 0, 0, 0, 0, 0x5f, 0x19, 0xf3], INVALID_OPERAND);
+        }
+
+        #[test]
+        fn return_expansion_pays_for_the_second_word() {
+            assert_halt_budget(&[0x60, 33, 0x5f, 0xf3], 10, MEMORY);
+        }
+
+        #[test]
+        fn revert_expansion_pays_for_the_second_word() {
+            assert_halt_budget(&[0x60, 33, 0x5f, 0xfd], 10, MEMORY);
+        }
+
+        #[test]
+        fn empty_revert_keeps_its_unclassified_tag() {
+            assert_halt_budget(&[0x5f, 0x5f, 0x19, 0xfd], 7, 0);
+        }
+
+        #[test]
+        fn revert_missing_length_precedes_invalid_offset() {
+            assert_halt_tag(&[0x5f, 0x19, 0xfd], 3);
         }
     }
 }

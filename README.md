@@ -186,6 +186,10 @@ still validates its source and charges three gas. It skips the destination
 and leaves memory unchanged. With accounting, a halt consumes the full limit.
 Commit the nonce and fee changes just as
 for a revert. An explicit REVERT keeps its data and any remaining gas.
+RETURN and REVERT ignore the offset for an empty result. Otherwise
+both the length and the offset must fit the host index type. An invalid
+operand or unaffordable memory expansion halts the call or constructor
+before it can return or revert.
 
 In an outer call, an active precompile takes priority over stored code at
 the destination. A precompile that reports insufficient gas yields
@@ -269,7 +273,7 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 145 theorems across 3 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, MCOPY rounding and padded copy charges, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 149 theorems across 3 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, MCOPY rounding, padded copy charges, output bounds, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |

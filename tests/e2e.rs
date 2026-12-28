@@ -3903,6 +3903,152 @@ mod transaction_accounting {
             }
         }
 
+        mod output_ranges {
+            use super::*;
+            use revm::context::result::OutOfGasError::{InvalidOperand, Memory};
+
+            const RETURN: u8 = 0xf3;
+            const REVERT: u8 = 0xfd;
+
+            fn program(op: u8, length: U256, offset: U256) -> Vec<u8> {
+                let mut code = Vec::new();
+                for operand in [length, offset] {
+                    code.push(0x7f);
+                    code.extend_from_slice(&operand.to_be_bytes::<32>());
+                }
+                code.push(op);
+                code
+            }
+
+            #[test]
+            fn oversized_lengths_are_invalid_before_expansion() {
+                for op in [RETURN, REVERT] {
+                    for length in [U256::from(u64::MAX) + U256::from(1), U256::MAX] {
+                        exhausted(&program(op, length, U256::ZERO), 6, InvalidOperand);
+                    }
+                }
+            }
+
+            #[test]
+            fn nonempty_ranges_reject_wide_offsets() {
+                for op in [RETURN, REVERT] {
+                    for length in [1u64, 1 << 32, u64::MAX] {
+                        exhausted(
+                            &program(op, U256::from(length), U256::MAX),
+                            500,
+                            InvalidOperand,
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn host_lengths_above_u32_exhaust_expansion() {
+                for op in [RETURN, REVERT] {
+                    for len in [1u64 << 32, u64::MAX] {
+                        exhausted(&program(op, U256::from(len), U256::ZERO), 500, Memory);
+                    }
+                }
+            }
+
+            #[test]
+            fn unpayable_ends_do_not_wrap_to_small_ranges() {
+                for op in [RETURN, REVERT] {
+                    for offset in [u32::MAX as u64, 1 << 32, u64::MAX] {
+                        exhausted(&program(op, U256::from(2), U256::from(offset)), 500, Memory);
+                    }
+                }
+            }
+
+            #[test]
+            fn empty_ranges_ignore_the_offset_even_at_zero_remaining_gas() {
+                for op in [RETURN, REVERT] {
+                    let mut tx = call();
+                    tx.gas_limit = 21_006;
+                    let code = program(op, U256::ZERO, U256::MAX);
+                    let got = compare(database(&code), tx, SpecId::CANCUN, MINER);
+                    assert_eq!(got.result.is_success(), op == RETURN);
+                    assert!(got.result.output().unwrap().is_empty());
+                    assert_eq!(got.result.gas_used(), 21_006);
+                }
+            }
+
+            #[test]
+            fn constructors_distinguish_invalid_operands_from_memory_costs() {
+                for op in [RETURN, REVERT] {
+                    for (offset, kind) in [
+                        (U256::MAX, InvalidOperand),
+                        (U256::from(1u64 << 32), Memory),
+                    ] {
+                        let code = program(op, U256::from(1), offset);
+                        let tx = exceptional_creations::deploy(&code, 500);
+                        exceptional_creations::check(database(&[]), tx, HaltReason::OutOfGas(kind));
+                    }
+                }
+            }
+
+            #[test]
+            fn last_gas_unit_distinguishes_expansion_halt_from_revert() {
+                for op in [RETURN, REVERT] {
+                    for len in [1u64, 32, 33, 704, 705, 736, 737] {
+                        let code = program(op, U256::from(len), U256::ZERO);
+                        let words = len.div_ceil(32);
+                        let cost = 6 + 3 * words + words * words / 512;
+                        exhausted(&code, cost - 1, Memory);
+                        let mut tx = call();
+                        tx.gas_limit = 21_000 + cost;
+                        let got = compare(database(&code), tx, SpecId::CANCUN, MINER);
+                        assert_eq!(got.result.is_success(), op == RETURN);
+                        assert_eq!(got.result.output().unwrap().len() as u64, len);
+                    }
+                }
+            }
+
+            #[test]
+            fn output_crosses_a_word_boundary_with_existing_bytes() {
+                for op in [RETURN, REVERT] {
+                    let mut code = vec![0x61, 0xab, 0xcd, 0x60, 1, 0x52];
+                    code.extend(program(op, U256::from(4), U256::from(30)));
+                    let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                    assert_eq!(got.result.is_success(), op == RETURN);
+                    assert_eq!(got.result.output().unwrap().as_ref(), [0, 0xab, 0xcd, 0]);
+                }
+            }
+
+            #[test]
+            fn stack_checks_precede_length_conversion() {
+                for op in [RETURN, REVERT] {
+                    let mut code = vec![0x7f];
+                    code.extend_from_slice(&[0xff; 32]);
+                    code.push(op);
+                    halt(&code, HaltReason::StackUnderflow);
+                }
+            }
+
+            #[test]
+            fn calls_and_constructors_match_the_output_range_matrix() {
+                let words = [
+                    U256::ZERO,
+                    U256::from(1),
+                    U256::from(33),
+                    U256::from(u32::MAX),
+                    U256::from(1u64 << 32),
+                    U256::from(u64::MAX),
+                    U256::MAX,
+                ];
+                for op in [RETURN, REVERT] {
+                    for length in words {
+                        for offset in words {
+                            let code = program(op, length, offset);
+                            compare(database(&code), call(), SpecId::CANCUN, MINER);
+                            let tx = exceptional_creations::deploy(&code, 20_000);
+                            compare(database(&[]), tx, SpecId::CANCUN, MINER);
+                        }
+                    }
+                }
+            }
+        }
+
         mod returndata_copy {
             use super::*;
             use revm::context::result::OutOfGasError::{Basic, InvalidOperand, Memory};

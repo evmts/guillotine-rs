@@ -1253,6 +1253,40 @@ theorem padded_copy_expansion (maxIndex base len dest budget expansion : Nat) :
   unfold paddedCopyTag
   repeat' first | split | omega
 
+/-- RETURN and REVERT after activation and stack checks. Zero admits
+    the selected completion. Tags 11 and 8 denote exceptional exits. -/
+def outputRangeTag (maxIndex nativeLimit len off budget expansion : Nat) : Nat :=
+  if maxIndex < len then 11
+  else if len = 0 then 0
+  else if maxIndex < off then 11
+  else if budget < expansion ∨ nativeLimit < (off + len + 31) / 32 * 32 then 8
+  else 0
+
+theorem output_range_empty (maxIndex nativeLimit off budget expansion : Nat) :
+    outputRangeTag maxIndex nativeLimit 0 off budget expansion = 0 := by
+  simp [outputRangeTag]
+
+theorem output_operand_failure (maxIndex nativeLimit len off budget expansion : Nat) :
+    outputRangeTag maxIndex nativeLimit len off budget expansion = 11 ↔
+      maxIndex < len ∨ (0 < len ∧ maxIndex < off) := by
+  unfold outputRangeTag
+  repeat' first | split | omega
+
+theorem output_range_nonempty (maxIndex nativeLimit len off budget expansion : Nat)
+    (nonempty : 0 < len) :
+    outputRangeTag maxIndex nativeLimit len off budget expansion = 0 ↔
+      len ≤ maxIndex ∧ off ≤ maxIndex ∧ expansion ≤ budget ∧
+      (off + len + 31) / 32 * 32 ≤ nativeLimit := by
+  unfold outputRangeTag
+  repeat' first | split | omega
+
+theorem output_read_fits (maxIndex nativeLimit len off budget expansion i : Nat)
+    (ok : outputRangeTag maxIndex nativeLimit len off budget expansion = 0)
+    (inside : i < len) :
+    off + i < nativeLimit := by
+  have h := (output_range_nonempty maxIndex nativeLimit len off budget expansion (by omega)).mp ok
+  omega
+
 /-- RETURNDATACOPY after activation and stack checks. The return buffer
     length fits a machine word. A zero tag admits the memory phase. -/
 def returnCopyTag (maxIndex size src len dest budget cost : Nat) : Nat :=
