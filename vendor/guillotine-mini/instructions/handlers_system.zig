@@ -682,6 +682,9 @@ pub fn Handlers(FrameType: type) type {
                 try evm_ptr.setBalanceWithSnapshot(frame.address, 0);
             }
 
+            // Each account earns the refund once, however often it runs.
+            const refunded = evm_ptr.selfdestructed_accounts.contains(frame.address);
+
             // EIP-6780 (Cancun+): Only delete if created in same transaction
             // Pre-Cancun: Always delete the account
             if (frame.hardfork.isAtLeast(.CANCUN)) {
@@ -706,7 +709,7 @@ pub fn Handlers(FrameType: type) type {
 
             // Apply refund to EVM's gas_refund counter
             const refund = frame.selfdestructRefund();
-            if (refund > 0) {
+            if (refund > 0 and !refunded) {
                 evm_ptr.gas_refund += refund;
             }
 

@@ -27,7 +27,7 @@ Guidelines for maintainers and coding agents working on `guillotine-rs`, the REV
 - `vendor/` — Pinned Zig sources (`guillotine-mini`, `primitives`, `c-kzg` headers matching `c-kzg = "=2.1.8"`). See [vendor/README.md](vendor/README.md).
 - `formal/` — Lean 4 formal specification (`GuillotineRsFormal.lean`) with zero `sorry` and zero custom axioms.
 - `benches/` — `evm_bench.rs` (multi-workload latency/throughput benchmark with warmup and p50/p95/p99) and `transaction.rs`.
-- `tests/` — Unit/integration/REVM-differential suites (`e2e.rs`, `revm_compat.rs`, `wrapper_test.rs`, `minimal_test.rs`), `proptest` invariants (`properties.rs`), and deterministic adversarial FFI fuzzer (`fuzz_ffi.rs`).
+- `tests/` — Unit/integration/REVM-differential suites (`e2e.rs`, `revm_compat.rs`, `wrapper_test.rs`, `minimal_test.rs`), seeded contract programs compared with REVM (`random_programs.rs`), `proptest` invariants (`properties.rs`), and deterministic adversarial FFI fuzzer (`fuzz_ffi.rs`).
 
 ## Engineering Rules
 

@@ -45,6 +45,7 @@
   incomplete PUSH operands in `bytecode.zig`,
   expose committed deletions through `evm_balance_account_deleted`,
   omit destroyed legacy touches using `evm_legacy_touch_survives`,
+  grant the pre-London `SELFDESTRUCT` refund once per account,
   retain active precompile ranges across intermediate forks in
   `primitives/precompiles/root.zig` and warm the same addresses, hash stored
   code for EXTCODEHASH, charge the full gas request before EIP-150, look up recent block hashes through

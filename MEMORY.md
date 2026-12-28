@@ -78,7 +78,8 @@ external v4 library.
 - `tests/nested_create_state.rs` · 394, 395, 397, 400, 401, 402, 404, 408, 409, 410, 411, 419, 420, 421 · `3c299afcf889357279ecc1ac01ed46c8e38064da234a894b89531bb053a95bf4`
 - `tests/nested_frames.rs` · no sites · `fd7a148e74146e1c6aadf8ecb5a62857add26d6e04a39717513385c9101db1aa`
 - `tests/properties.rs` · no sites · `65121d0240db3e680ce444145361a5d8ee92522093ee30ffd8e2501f977f0df2`
+- `tests/random_programs.rs` · no sites · `1eb112bb4aef48fc071ab3e3f2323414f76e47166eead134336b7382910589bd`
 - `tests/readme.rs` · no sites · `49368c4b5167f5aa1403a3870dd01d397c4c62b05b1ac87af5a02f8cce6ebf5e`
 - `tests/revm_compat.rs` · no sites · `cded3a498499a99ea0991d6c8213aae840a13af8655a008038f839a6c9f008d1`
-- `tests/revm_parity.rs` · 369 · `e1e8275c5125e0a933d567195f44b07e8b59d6642aabc50ab607bd34f7523fa1`
+- `tests/revm_parity.rs` · 369 · `b823055d2246682206b03646972ccb4b77391c9350376b60978580af09030508`
 - `tests/wrapper_test.rs` · no sites · `b8e25b83a3cb0b68b9bdd5001284027d17b7ffc25255cd65c3fbe56111491871`

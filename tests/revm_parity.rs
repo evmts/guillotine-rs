@@ -481,3 +481,31 @@ fn a_destroyed_constructor_leaves_no_prefunded_balance() {
         assert_eq!(after, [U256::ZERO, U256::from(82)]);
     }
 }
+
+/// Calls OTHER twice. OTHER pays TARGET and destroys itself each time.
+#[test]
+fn repeated_selfdestruct_earns_one_refund() {
+    let mut destroy = vec![0x73];
+    destroy.extend_from_slice(TARGET.as_slice());
+    destroy.push(0xff);
+    let mut code = Vec::new();
+    for _ in 0..2 {
+        code.extend([0x60, 0, 0x60, 0, 0x60, 0, 0x60, 0, 0x60, 1, 0x73]);
+        code.extend_from_slice(OTHER.as_slice());
+        code.extend([0x62, 1, 0, 0, 0xf1, 0x50]);
+    }
+    // Spend enough gas that the refund cap does not hide a second refund.
+    code.extend([0x60, 1, 0x60, 0, 0x55, 0x60, 1, 0x60, 1, 0x55]);
+    code.extend([0x60, 1, 0x60, 2, 0x55, 0x60, 1, 0x60, 3, 0x55]);
+    let mut db = database(&code);
+    db.insert_account_info(OTHER, account(&destroy, 9, 1));
+    for spec in FORKS {
+        let ExecutionResult::Success { gas_refunded, .. } =
+            same(&db, call(TARGET, &[]), spec).0.result
+        else {
+            panic!("{spec:?} should succeed");
+        };
+        let refund = if spec >= SpecId::LONDON { 0 } else { 24_000 };
+        assert_eq!(gas_refunded, refund, "{spec:?}");
+    }
+}
