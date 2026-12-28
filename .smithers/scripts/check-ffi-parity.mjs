@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import fs from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..")
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const ffiText = fs.readFileSync(path.join(root, "src/guillotine_mini/ffi.rs"), "utf8")
 const zigText = fs.readFileSync(path.join(root, "vendor/guillotine-mini/root_c.zig"), "utf8")
 
 function extractFunctions(text, prefixPattern) {
-  const re = new RegExp(`${prefixPattern}\\s+(evm_[a-z0-9_]+)\\s*\\(`, "g")
+  const re = new RegExp(`^[ \t]*${prefixPattern}\\s+(evm_[a-z0-9_]+)\\s*\\(`, "gm")
   const out = new Map()
   let match
   while ((match = re.exec(text)) !== null) {
