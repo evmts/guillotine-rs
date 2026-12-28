@@ -1,0 +1,89 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:04.125
+We will call a counter contract that currently holds 41.
+
+2
+00:00:04.125 --> 00:00:08.292
+The call should add one, store the result, and return 42.
+
+3
+00:00:08.292 --> 00:00:11.417
+You need Rust, a C linker and Zig 0.17.1.
+
+4
+00:00:11.417 --> 00:00:14.750
+Copy the example into a checkout and run it.
+
+5
+00:00:14.750 --> 00:00:19.125
+The first build is slow, because it compiles the Zig engine.
+
+6
+00:00:19.125 --> 00:00:22.125
+The contract reads slot 0 and adds one.
+
+7
+00:00:22.125 --> 00:00:25.125
+It writes the new value back to slot 0.
+
+8
+00:00:25.125 --> 00:00:27.917
+Then it returns the same value.
+
+9
+00:00:27.917 --> 00:00:30.875
+Put 41 into REVM's in-memory database.
+
+10
+00:00:30.875 --> 00:00:34.875
+Hand that database to the adapter, using Cancun rules.
+
+11
+00:00:34.875 --> 00:00:39.000
+Build a normal REVM transaction and pass it to transact.
+
+12
+00:00:39.000 --> 00:00:41.792
+This is output from a real run.
+
+13
+00:00:41.792 --> 00:00:44.583
+The call succeeded and returned 42.
+
+14
+00:00:44.583 --> 00:00:48.292
+It used 5,026 gas, almost all on the storage slot.
+
+15
+00:00:48.292 --> 00:00:51.083
+Slot 0 went from 41 to 42.
+
+16
+00:00:51.083 --> 00:00:55.667
+The example repeats the call in REVM. Output and storage match.
+
+17
+00:00:55.667 --> 00:01:00.792
+Gas differs by 21,000: the adapter leaves out the base transaction cost.
+
+18
+00:01:00.792 --> 00:01:03.750
+The example asserts that exact offset.
+
+19
+00:01:03.750 --> 00:01:07.750
+Call it again and you still get 42. Nothing was saved.
+
+20
+00:01:07.750 --> 00:01:11.750
+Commit the returned state, and the next call gives 43.
+
+21
+00:01:11.750 --> 00:01:14.958
+Look for these four signs in your own run.
+
+22
+00:01:14.958 --> 00:01:18.542
+For fees, nonces or deployment, keep using REVM.

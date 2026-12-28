@@ -1,0 +1,81 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:05.667
+guillotine-rs runs Ethereum contract calls on a Zig engine, behind REVM's types.
+
+2
+00:00:05.667 --> 00:00:09.083
+This is its public state on 25 December 2026.
+
+3
+00:00:09.083 --> 00:00:14.042
+crates.io has four versions. The newest, 0.1.3, is from October 2025.
+
+4
+00:00:14.042 --> 00:00:18.667
+The repository has moved on to 0.1.4, still a release candidate.
+
+5
+00:00:18.667 --> 00:00:22.667
+So Cargo users get an older build with fewer features.
+
+6
+00:00:22.667 --> 00:00:26.208
+42 of 58 public commits landed in October 2025.
+
+7
+00:00:26.208 --> 00:00:29.625
+Then almost thirteen months passed with none.
+
+8
+00:00:29.625 --> 00:00:33.917
+Work resumed in late November 2026, with 16 commits so far.
+
+9
+00:00:33.917 --> 00:00:37.583
+The adapter targets REVM 30.2, from October 2025.
+
+10
+00:00:37.583 --> 00:00:41.833
+REVM kept releasing, and reached 43.0.3 by September 2026.
+
+11
+00:00:41.833 --> 00:00:46.000
+Apps on current REVM cannot pass their types straight in.
+
+12
+00:00:46.000 --> 00:00:51.083
+REVM and the evm crate are two Rust alternatives. Both shipped in 2026.
+
+13
+00:00:51.083 --> 00:00:54.292
+guillotine-rs has not published this year.
+
+14
+00:00:54.292 --> 00:00:57.583
+It executes calls and reports what changed.
+
+15
+00:00:57.583 --> 00:01:01.750
+For the rest of a transaction, its README points to REVM.
+
+16
+00:01:01.750 --> 00:01:06.333
+Downloads, stars, issues and dependents were unavailable to us.
+
+17
+00:01:06.333 --> 00:01:10.500
+The docs also say it is not a drop-in engine for Foundry.
+
+18
+00:01:10.500 --> 00:01:14.375
+All 71 tests passed when we ran them at this commit.
+
+19
+00:01:14.375 --> 00:01:18.667
+The release is still pending, and it targets an older REVM.
+
+20
+00:01:18.667 --> 00:01:21.458
+Adoption remains an open question.

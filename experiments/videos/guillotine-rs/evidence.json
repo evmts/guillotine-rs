@@ -1,0 +1,21 @@
+{
+  "recorded": "2026-12-25",
+  "commit": "da37498460e31c92a0f1c2ccb9c192d0d76438ea",
+  "tests_passed": 71,
+  "gas": 5026,
+  "revm_gas": 26026,
+  "counter_output": [
+    "success      true",
+    "output       42",
+    "gas_used     5026",
+    "slot 0       41 -> 42",
+    "uncommitted  42",
+    "revm output  42",
+    "revm gas     26026",
+    "committed    43",
+    "all checks passed"
+  ],
+  "db_calls": ["basic(target)", "basic(caller)", "basic(target)", "storage(target, 0)", "storage(target, 0)", "basic(target)"],
+  "lazy_reads": [[1, 1], [4, 4], [16, 16], [64, 64]],
+  "bench_p50_ns": [["revm_baseline_add", 750], ["arith_add_return", 71459], ["evm_reset_stop", 69914], ["cold_add", 79687]]
+}
