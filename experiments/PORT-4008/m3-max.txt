@@ -1,0 +1,12 @@
+cases 2048, rounds 7, microseconds per case (median round)
+workload          guillotine     revm    sweepsweep x16 vs guill.  vs revm  shared fallbk  mismatches vs REVM
+token-transfer        178.10     5.78    3.842    9.730     46.4x    1.50x    64.0      0  sweep 0, guillotine 0 (+0 halt as revert; gas 0)
+route-quote           184.15    11.17    1.413    4.845    130.4x    7.91x    64.0      0  sweep 0, guillotine 0 (+0 halt as revert; gas 0)
+compound-256          352.64    92.06   12.058    8.866     29.2x    7.63x    64.0      0  sweep 0, guillotine 0 (+0 halt as revert; gas 0)
+uneven-loops *        383.55    87.94   20.170   16.242     19.0x    4.36x    31.8      0  sweep 0, guillotine 0 (+0 halt as revert; gas 0)
+maze *                233.76    51.07   21.518   10.668     10.9x    2.37x    12.3      0  sweep 0, guillotine 0 (+0 halt as revert; gas 0)
+storage-sprawl *      738.48   133.09   77.859   81.552      9.5x    1.71x    64.0      0  sweep 0, guillotine 0 (+0 halt as revert; gas 0)
+failures *            136.35     3.33    2.051   13.575     66.5x    1.62x    40.8      5  sweep 0, guillotine 0 (+150 halt as revert; gas 0)
+external-call *       119.91     2.94    3.219    9.678     37.3x    0.91x    64.0   2048  sweep 0, guillotine 0 (+0 halt as revert; gas 0)
+single *              132.37    12.83   13.500   13.263      9.8x    0.95x     0.0      1  sweep 0, guillotine 0 (+0 halt as revert; gas 0)
+* adverse. shared = mean lanes advanced per dispatched block (max 64).

@@ -1,0 +1,18 @@
+[package]
+name = "sweep-evm"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "PORT-4008 experiment: lockstep what-if sweeps over one contract, checked against REVM"
+
+# Standalone on purpose: the published crate must not see this experiment.
+[workspace]
+
+[dependencies]
+guillotine-rs = { path = "../.." }
+revm = "30.2"
+
+[profile.release]
+debug = 1
+lto = "fat"
+codegen-units = 1
