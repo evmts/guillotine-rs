@@ -121,8 +121,8 @@ See the [deployment tests](tests/e2e.rs).
 ### Transaction fees and sender nonces
 
 Use `evm.transact_with_accounting(tx)` with a `TxEnv` context for legacy,
-EIP-2930 or EIP-1559 calls and deployments from accounts with empty code or
-an existing EIP-7702 designation.
+EIP-2930 or EIP-1559 calls and deployments, and for EIP-4844 or EIP-7702
+calls. The sender needs empty code or an existing EIP-7702 designation.
 Include intrinsic gas in the limit. The adapter validates the header,
 transaction, nonce and available funds using REVM 30, then executes with
 the prepaid balance. The result includes the capped refund, calldata
@@ -140,8 +140,16 @@ A sender with an existing designation can also originate transactions.
 The adapter checks the designation and its hash before charging fees.
 A call to another account does not execute the sender’s designated code.
 A self-call executes that code with the prepaid balance and keeps storage
-and any committed child creation nonces on the sender. New authorization
-lists remain unsupported.
+and any committed child creation nonces on the sender.
+
+An EIP-7702 transaction applies its authorization list before the call runs.
+Each valid tuple writes or clears a designation and increments the
+authority's nonce. The adapter skips an invalid tuple but keeps its
+intrinsic charge. Designations, nonces and the refund for authorities that
+already exist survive a revert or halt. `transact` ignores the list.
+A nested call to a designated account loads the target's code and pays its
+warm or cold access cost.
+See the [authorization tests](tests/authorizations.rs).
 
 With accounting, successful zero-value calls mark an existing destination
 as touched even if its balance and storage do not change. A revert discards
@@ -216,8 +224,7 @@ the destination. A precompile that reports insufficient gas yields
 `PrecompileErrorWithContext`. The adapter runs every precompile through
 REVM's own library, so results and prices follow the selected fork.
 
-Use REVM for processing new authorizations and their fees,
-custom transaction types and other exceptional halt reasons. These
+Use REVM for custom transaction types and other exceptional halt reasons. These
 limits and native configuration remain in [#2](https://github.com/evmts/guillotine-rs/issues/2).
 Rebuild the adapter to change the hardfork. Both methods reject block
 numbers or timestamps above the native 64-bit range.

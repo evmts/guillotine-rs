@@ -20,7 +20,8 @@
   through `evm_set_storage_loader`, load missing account data for nested calls,
   `SELFDESTRUCT` beneficiaries,
   and external balance, code size and code copy operations through
-  `evm_set_account_loader`, distinguish missing accounts from present empty
+  `evm_set_account_loader`, load the target of an EIP-7702 designation for
+  nested calls and charge its access cost, distinguish missing accounts from present empty
   accounts for the legacy CALL surcharge and journal their creation,
   preserve outer call and creation exits through `evm_completion_opcode` and
   `evm_halt_reason`, distinguish unassigned bytes from disabled instructions,

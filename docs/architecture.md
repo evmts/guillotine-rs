@@ -136,7 +136,9 @@ After those checks the adapter accepts empty code with an empty hash or
 a typed EIP-7702 designation whose version, address, raw bytes and code hash
 agree. Validation does not resolve the target. An inconsistent record or an
 ordinary contract sender with EIP-3607 disabled returns `EVMError::Custom`
-before prepayment. New authorization lists remain unsupported.
+before prepayment. `authorization.rs` applies a new authorization list to an
+overlay of changed accounts, which execution then reads in place of the
+database. The adapter merges the overlay into the result on every outcome.
 
 On success, native balance updates take precedence over the prepaid sender
 record. If no such update exists, the prepaid record supplies the starting

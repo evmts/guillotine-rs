@@ -150,6 +150,17 @@ pub fn Handlers(FrameType: type) type {
             frame.pc += 1;
         }
 
+        /// EIP-7702 (Prague+): calling an account with a designation also pays
+        /// the warm or cold access cost of its target. Stop before the database
+        /// load if the frame cannot pay `cost`, the charges known so far.
+        fn delegateCost(frame: *FrameType, address: Address, cost: u64) FrameType.EvmError!u64 {
+            const evm = frame.getEvm();
+            if (evm.hardfork.isBefore(.PRAGUE)) return 0;
+            if (frame.gas_remaining < cost) return error.OutOfGas;
+            try evm.loadAccount(address);
+            return try evm.accessAddress(evm.delegate(address) orelse return 0);
+        }
+
         /// CALL opcode (0xf1) - Message call into an account
         pub fn call(frame: *FrameType) FrameType.EvmError!void {
             // Pop all 7 arguments
@@ -189,6 +200,7 @@ pub fn Handlers(FrameType: type) type {
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+
             const access_cost = try evm.accessAddress(call_address);
             gas_cost += access_cost;
+            gas_cost += try delegateCost(frame, call_address, gas_cost);
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
             // Python: gas = min(gas, max_message_call_gas(gas_left_after_expansion - extra_gas))
@@ -285,6 +297,7 @@ pub fn Handlers(FrameType: type) type {
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+
             const access_cost = try evm.accessAddress(call_address);
             gas_cost += access_cost;
+            gas_cost += try delegateCost(frame, call_address, gas_cost);
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
             const gas_limit = if (gas > std.math.maxInt(u64)) std.math.maxInt(u64) else @as(u64, @intCast(gas));
@@ -375,6 +388,7 @@ pub fn Handlers(FrameType: type) type {
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+
             const access_cost = try evm.accessAddress(call_address);
             gas_cost += access_cost;
+            gas_cost += try delegateCost(frame, call_address, gas_cost);
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
             const gas_limit = if (gas > std.math.maxInt(u64)) std.math.maxInt(u64) else @as(u64, @intCast(gas));
@@ -458,6 +472,7 @@ pub fn Handlers(FrameType: type) type {
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+
             const access_cost = try evm.accessAddress(call_address);
             call_gas_cost += access_cost;
+            call_gas_cost += try delegateCost(frame, call_address, call_gas_cost);
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
             const gas_limit = if (gas > std.math.maxInt(u64)) std.math.maxInt(u64) else @as(u64, @intCast(gas));

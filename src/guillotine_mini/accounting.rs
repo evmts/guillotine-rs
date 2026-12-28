@@ -1,5 +1,8 @@
 //! Opt-in fee settlement for transactions from externally owned accounts.
-use super::{EvmAdapterError, GuillotineMiniEvm};
+use super::{
+    authorization::{self, Accounts, Applied},
+    EvmAdapterError, GuillotineMiniEvm,
+};
 use revm::{
     context::{Context, TxEnv},
     context_interface::{
@@ -22,11 +25,17 @@ where
     DB: Database,
     JOURNAL: JournalTr<Database = DB>,
 {
-    /// Validate, execute and settle a legacy, EIP-2930, EIP-1559 or EIP-4844 transaction.
+    /// Validate, execute and settle a legacy, EIP-2930, EIP-1559, EIP-4844 or
+    /// EIP-7702 transaction.
     ///
     /// Blob transactions require a call destination. REVM checks both fee caps
     /// and charges the block blob price before execution. Configure the block's
     /// blob price and the desired blob count limit on the context.
+    ///
+    /// EIP-7702 transactions also require a call destination. The adapter applies
+    /// the authorization list before execution, so a revert or halt keeps the new
+    /// designations, nonces and refund. An invalid tuple is skipped but still
+    /// pays its intrinsic gas.
     ///
     /// The gas limit includes intrinsic costs. Commit the returned state to apply
     /// fees, the sender nonce and any successful execution effects. Classified
@@ -37,8 +46,8 @@ where
     ///
     /// Returns REVM header, transaction or database errors. An ordinary
     /// contract sender fails EIP-3607 with [InvalidTransaction::RejectCallerWithCode].
-    /// Existing EIP-7702 designations may originate transactions. New authorizations,
-    /// malformed designations and unsupported envelopes use [EVMError::Custom].
+    /// Existing EIP-7702 designations may originate transactions. Malformed
+    /// designations and unsupported envelopes use [EVMError::Custom].
     pub fn transact_with_accounting(
         &mut self,
         mut tx: TxEnv,
@@ -83,16 +92,38 @@ where
         if tx.kind.is_call() {
             sender.nonce = next;
         }
+        let mut changed = Accounts::default();
+        let mut applied = Applied::default();
+        if !tx.authorization_list.is_empty() {
+            // Expose the prepaid sender, which can also be an authority.
+            changed.insert(caller, sender);
+            applied = authorization::apply(
+                self.ctx.journaled_state.db_mut(),
+                &mut changed,
+                &tx.authorization_list,
+                self.ctx.cfg.chain_id(),
+            )?;
+            sender = changed[&caller].clone();
+        }
         let limit = tx.gas_limit;
         let base = u128::from(self.ctx.block.basefee());
         let price = tx.effective_gas_price(base);
         tx.gas_limit -= initial.initial_gas;
-        let mut out = self.execute(tx, Some(&sender)).map_err(|err| match err {
-            EvmAdapterError::Db(e) => EVMError::Database(e),
-            EvmAdapterError::Ffi(msg) => EVMError::Custom(msg.into()),
-        })?;
-        let used = settle_gas(&mut out.result, spec, limit, initial)
+        let mut out = self
+            .execute(tx, Some(&sender), &changed, &applied.warm)
+            .map_err(|err| match err {
+                EvmAdapterError::Db(e) => EVMError::Database(e),
+                EvmAdapterError::Ffi(msg) => EVMError::Custom(msg.into()),
+            })?;
+        let used = settle_gas(&mut out.result, spec, limit, initial, applied.refund)
             .ok_or_else(|| EVMError::Custom("invalid native gas result".into()))?;
+        // Authorizations persist on failure. Keep any execution changes on top.
+        for (address, info) in changed {
+            out.state
+                .entry(address)
+                .or_insert_with(|| Account::from(info))
+                .mark_touch();
+        }
         let owner = out
             .state
             .entry(caller)
@@ -169,8 +200,8 @@ fn supported_sender(sender: &AccountInfo) -> bool {
 
 fn check_envelope(tx: &TxEnv) -> Result<(), &'static str> {
     let kind = TransactionType::from(tx.tx_type);
-    if !tx.authorization_list.is_empty() {
-        return Err("unsupported authorization fields");
+    if kind != TransactionType::Eip7702 && !tx.authorization_list.is_empty() {
+        return Err("unexpected authorization fields");
     }
     if kind != TransactionType::Eip4844
         && (!tx.blob_hashes.is_empty() || tx.max_fee_per_blob_gas != 0)
@@ -179,8 +210,13 @@ fn check_envelope(tx: &TxEnv) -> Result<(), &'static str> {
     }
     match kind {
         // TxEnv fields are public. Enforce the builder's call and priority
-        // fee requirements here, leaving blob validation to validate_env.
-        TransactionType::Eip4844 if tx.kind.is_call() && tx.gas_priority_fee.is_some() => Ok(()),
+        // fee requirements here, leaving the blob and authorization list
+        // checks to validate_env.
+        TransactionType::Eip4844 | TransactionType::Eip7702
+            if tx.kind.is_call() && tx.gas_priority_fee.is_some() =>
+        {
+            Ok(())
+        }
         TransactionType::Legacy if tx.access_list.0.is_empty() && tx.gas_priority_fee.is_none() => {
             Ok(())
         }
@@ -206,14 +242,18 @@ fn settle_gas(
     spec: SpecId,
     limit: u64,
     initial: InitialAndFloorGas,
+    auth_refund: u64,
 ) -> Option<u64> {
     let mut gas = Gas::new(limit);
     if !gas.record_cost(initial.initial_gas) || !gas.record_cost(result.gas_used()) {
         return None;
     }
-    if let ExecutionResult::Success { gas_refunded, .. } = result {
-        post_execution::refund(spec, &mut gas, i64::try_from(*gas_refunded).ok()?);
-    }
+    // A failed execution drops its own refund but keeps the authorization refund.
+    let refund = match result {
+        ExecutionResult::Success { gas_refunded, .. } => gas_refunded.checked_add(auth_refund)?,
+        _ => auth_refund,
+    };
+    post_execution::refund(spec, &mut gas, i64::try_from(refund).ok()?);
     // Check before the calldata floor can mask a partial native spend.
     if matches!(result, ExecutionResult::Halt { .. }) && gas.remaining() != 0 {
         return None;
@@ -461,7 +501,8 @@ mod tests {
                 &mut r,
                 SpecId::CANCUN,
                 100_000,
-                InitialAndFloorGas::new(21_000, 0)
+                InitialAndFloorGas::new(21_000, 0),
+                0
             ),
             Some(100_000)
         );
@@ -476,7 +517,8 @@ mod tests {
                 &mut r,
                 SpecId::PRAGUE,
                 100_000,
-                InitialAndFloorGas::new(21_000, 100_000)
+                InitialAndFloorGas::new(21_000, 100_000),
+                0
             ),
             None
         );
@@ -491,7 +533,8 @@ mod tests {
                 &mut r,
                 SpecId::CANCUN,
                 21_000,
-                InitialAndFloorGas::new(21_000, 0)
+                InitialAndFloorGas::new(21_000, 0),
+                0
             ),
             Some(21_000)
         );
@@ -506,7 +549,8 @@ mod tests {
                 &mut r,
                 SpecId::BERLIN,
                 30_000,
-                InitialAndFloorGas::new(21_000, 0)
+                InitialAndFloorGas::new(21_000, 0),
+                0
             ),
             Some(13_000)
         );
@@ -520,7 +564,8 @@ mod tests {
                 &mut r,
                 SpecId::LONDON,
                 31_000,
-                InitialAndFloorGas::new(21_000, 0)
+                InitialAndFloorGas::new(21_000, 0),
+                0
             ),
             Some(24_004)
         );
@@ -534,7 +579,8 @@ mod tests {
                 &mut r,
                 SpecId::PRAGUE,
                 30_000,
-                InitialAndFloorGas::new(21_100, 23_000)
+                InitialAndFloorGas::new(21_100, 23_000),
+                0
             ),
             Some(23_000)
         );
@@ -551,7 +597,8 @@ mod tests {
                 &mut r,
                 SpecId::PRAGUE,
                 22_000,
-                InitialAndFloorGas::new(21_016, 21_040)
+                InitialAndFloorGas::new(21_016, 21_040),
+                0
             ),
             Some(21_040)
         );
@@ -564,7 +611,8 @@ mod tests {
                 &mut r,
                 SpecId::CANCUN,
                 30_000,
-                InitialAndFloorGas::new(21_000, 0)
+                InitialAndFloorGas::new(21_000, 0),
+                0
             ),
             None
         );
@@ -577,7 +625,8 @@ mod tests {
                 &mut r,
                 SpecId::CANCUN,
                 30_000,
-                InitialAndFloorGas::new(21_000, 0)
+                InitialAndFloorGas::new(21_000, 0),
+                0
             ),
             None
         );
@@ -679,6 +728,31 @@ mod tests {
     }
 
     #[test]
+    fn failed_execution_keeps_only_the_authorization_refund() {
+        for mut failed in [
+            halted(54_000),
+            ExecutionResult::Revert {
+                gas_used: 54_000,
+                output: Bytes::new(),
+            },
+        ] {
+            let initial = InitialAndFloorGas::new(46_000, 0);
+            let used = settle_gas(&mut failed, SpecId::PRAGUE, 100_000, initial, 12_500);
+            assert_eq!((used, failed.gas_used()), (Some(87_500), 87_500));
+        }
+    }
+
+    #[test]
+    fn combined_refund_overflow_is_rejected() {
+        let initial = InitialAndFloorGas::new(21_000, 0);
+        let mut r = result(9_000, u64::MAX);
+        assert_eq!(
+            settle_gas(&mut r, SpecId::PRAGUE, 100_000, initial, 1),
+            None
+        );
+    }
+
+    #[test]
     fn blob_prepayment_does_not_change_refund_cap() {
         let mut r = result(9_000, 20_000);
         assert_eq!(
@@ -686,7 +760,8 @@ mod tests {
                 &mut r,
                 SpecId::CANCUN,
                 blob().gas_limit,
-                InitialAndFloorGas::new(21_000, 0)
+                InitialAndFloorGas::new(21_000, 0),
+                0
             ),
             Some(24_000)
         );

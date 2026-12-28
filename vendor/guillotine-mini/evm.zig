@@ -1122,7 +1122,11 @@ pub fn Evm(comptime config: EvmConfig) type {
             }
 
             // Load the target's balance, nonce and code before the transfer and code lookup.
+            // A designation takes its instructions from another account.
             self.loadAccount(address) catch return makeFailure(self.arena.allocator(), gas);
+            if (self.delegate(address)) |target| {
+                self.loadAccount(target) catch return makeFailure(self.arena.allocator(), gas);
+            }
 
             // Get caller and execution context address based on call type
             // For CALL: caller = current frame's address, execution address = target address
@@ -1640,34 +1644,25 @@ pub fn Evm(comptime config: EvmConfig) type {
             return std.mem.readInt(u256, &hash, .big);
         }
 
-        /// Get code for an address
-        /// EIP-7702: Handle delegation designation (0xef0100 + address)
+        /// Code stored at an address. A designation is returned as is.
+        fn rawCode(self: *Self, address: primitives.Address) []const u8 {
+            if (self.host) |h| return h.getCode(address);
+            return self.code.get(address) orelse &.{};
+        }
+
+        /// The target of an EIP-7702 designation stored at `address` (Prague+).
+        pub fn delegate(self: *Self, address: primitives.Address) ?primitives.Address {
+            if (self.hardfork.isBefore(.PRAGUE)) return null;
+            const code = self.rawCode(address);
+            if (code.len != 23 or !std.mem.startsWith(u8, code, &.{ 0xef, 0x01, 0x00 })) return null;
+            return .{ .bytes = code[3..23].* };
+        }
+
+        /// Code to execute at an address. This follows one designation, so a
+        /// chain of two runs the second designation's own bytes.
+        /// The caller must load both accounts first.
         pub fn get_code(self: *Self, address: primitives.Address) []const u8 {
-            const raw_code = if (self.host) |h|
-                h.getCode(address)
-            else
-                self.code.get(address) orelse &[_]u8{};
-
-            // EIP-7702: Check for delegation designation (Prague+)
-            if (self.hardfork.isAtLeast(.PRAGUE) and raw_code.len == 23 and
-                raw_code[0] == 0xef and raw_code[1] == 0x01 and raw_code[2] == 0x00)
-            {
-                // Extract delegated address (bytes 3-22, 20 bytes)
-                var delegated_addr: primitives.Address = undefined;
-                @memcpy(&delegated_addr.bytes, raw_code[3..23]);
-
-                // Recursively get code from delegated address
-                // Note: We don't recurse infinitely - if delegated address also has
-                // delegation designation, we return its delegation code as-is
-                const delegated_code = if (self.host) |h|
-                    h.getCode(delegated_addr)
-                else
-                    self.code.get(delegated_addr) orelse &[_]u8{};
-
-                return delegated_code;
-            }
-
-            return raw_code;
+            return self.rawCode(self.delegate(address) orelse address);
         }
 
         /// Get current frame (top of the frame stack)

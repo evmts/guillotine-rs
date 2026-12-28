@@ -55,6 +55,7 @@
 //! };
 //! ```
 
+use super::authorization::{Accounts, Overlay};
 use super::{database_bridge, error::EvmAdapterError, ffi, types};
 use revm::{
     context::{Context, TxEnv},
@@ -193,7 +194,7 @@ where
     /// extraction fails.
     pub fn transact(&mut self, tx: TxEnv) -> Result<ResultAndState, EvmAdapterError<DB::Error>> {
         self.reset();
-        self.execute(tx, None)
+        self.execute(tx, None, &Accounts::default(), &[])
     }
 
     pub(super) fn reset(&mut self) {
@@ -203,10 +204,13 @@ where
 
     // Both entry points reset before validation. The prepaid account carries
     // the post-deduction balance and, for calls only, the incremented nonce.
+    // `changed` replaces stored accounts and `authorities` start out warm.
     pub(super) fn execute(
         &mut self,
         tx: TxEnv,
         prepaid: Option<&AccountInfo>,
+        changed: &Accounts,
+        authorities: &[Address],
     ) -> Result<ResultAndState, EvmAdapterError<DB::Error>> {
         let number = u64::try_from(self.ctx.block.number())
             .map_err(|_| EvmAdapterError::Ffi("block number exceeds the native range"))?;
@@ -219,10 +223,13 @@ where
         let mut touched_destination = None;
         let (contract_addr, bytecode, warm_source) = match tx.kind {
             TxKind::Call(addr) => {
-                let db = self.ctx.journaled_state.db_mut();
+                let mut db = Overlay {
+                    db: self.ctx.journaled_state.db_mut(),
+                    accounts: changed,
+                };
                 let destination = db.basic(addr).map_err(EvmAdapterError::Db)?;
                 let (code, source) =
-                    initial_code(db, destination.as_ref()).map_err(EvmAdapterError::Db)?;
+                    initial_code(&mut db, destination.as_ref()).map_err(EvmAdapterError::Db)?;
                 if prepaid.is_some() && tx.value.is_zero() && addr != tx.caller {
                     touched_destination = destination;
                 }
@@ -261,11 +268,14 @@ where
         // Sync account pre-state from REVM database to guillotine-mini
         // SAFETY: both calls have exclusive access to the adapter's live handle.
         unsafe {
-            let db = self.ctx.journaled_state.db_mut();
-            database_bridge::sync_account_to_ffi(self.handle, db, tx.caller)?;
+            let mut db = Overlay {
+                db: self.ctx.journaled_state.db_mut(),
+                accounts: changed,
+            };
+            database_bridge::sync_account_to_ffi(self.handle, &mut db, tx.caller)?;
             // The creation path loads its target on demand for collision checks.
             if creator.is_none() {
-                database_bridge::sync_account_to_ffi(self.handle, db, contract_addr)?;
+                database_bridge::sync_account_to_ffi(self.handle, &mut db, contract_addr)?;
             }
         }
 
@@ -357,15 +367,17 @@ where
             );
         }
 
-        // REVM loads the source into the warm set for the first frame.
+        // REVM warms the authorities and the first frame's code source.
         // Extend only the native warm set, leaving the priced transaction
         // and all explicit EIP-2930 storage keys intact.
-        let extra_source = warm_source
-            .filter(|source| !tx.access_list.0.iter().any(|item| item.address == *source));
-        if !tx.access_list.0.is_empty() || extra_source.is_some() {
-            let mut addresses = Vec::with_capacity(
-                (tx.access_list.0.len() + usize::from(extra_source.is_some())) * 20,
-            );
+        let extra: Vec<_> = authorities
+            .iter()
+            .copied()
+            .chain(warm_source)
+            .filter(|extra| !tx.access_list.0.iter().any(|item| item.address == *extra))
+            .collect();
+        if !tx.access_list.0.is_empty() || !extra.is_empty() {
+            let mut addresses = Vec::with_capacity((tx.access_list.0.len() + extra.len()) * 20);
             let mut key_addresses = Vec::new();
             let mut key_slots = Vec::new();
             for item in &tx.access_list.0 {
@@ -375,8 +387,8 @@ where
                     key_slots.extend_from_slice(key.as_slice());
                 }
             }
-            if let Some(source) = extra_source {
-                addresses.extend_from_slice(source.as_slice());
+            for address in &extra {
+                addresses.extend_from_slice(address.as_slice());
             }
             let addr_count = addresses.len() / 20;
             // SAFETY: `self.handle` is live and exclusively borrowed, and `addresses` has `addr_count * 20` bytes.
@@ -420,25 +432,29 @@ where
 
         // Execute, loading each storage slot and each call target from the
         // database on first access.
-        let mut loader = database_bridge::StorageLoader::new(self.ctx.journaled_state.db_mut());
+        let mut view = Overlay {
+            db: self.ctx.journaled_state.db_mut(),
+            accounts: changed,
+        };
+        let mut loader = database_bridge::StorageLoader::new(&mut view);
         // SAFETY: `loader` outlives execution, and all loaders are cleared before it drops.
         let completed = unsafe {
             let context = (&raw mut loader).cast();
             let result = if !ffi::evm_set_storage_loader(
                 self.handle,
-                Some(database_bridge::StorageLoader::<DB>::load),
+                Some(database_bridge::StorageLoader::<Overlay<DB>>::load),
                 context,
             ) {
                 Err(EvmAdapterError::Ffi("evm_set_storage_loader"))
             } else if !ffi::evm_set_account_loader(
                 self.handle,
-                Some(database_bridge::StorageLoader::<DB>::load_account),
+                Some(database_bridge::StorageLoader::<Overlay<DB>>::load_account),
                 context,
             ) {
                 Err(EvmAdapterError::Ffi("evm_set_account_loader"))
             } else if !ffi::evm_set_block_hash_loader(
                 self.handle,
-                Some(database_bridge::StorageLoader::<DB>::load_block_hash),
+                Some(database_bridge::StorageLoader::<Overlay<DB>>::load_block_hash),
                 context,
             ) {
                 Err(EvmAdapterError::Ffi("evm_set_block_hash_loader"))
@@ -603,7 +619,10 @@ where
         let mut state = EvmState::default();
         if is_success {
             let change_count = unsafe { ffi::evm_get_storage_change_count(self.handle) };
-            let db = self.ctx.journaled_state.db_mut();
+            let db = &mut Overlay {
+                db: self.ctx.journaled_state.db_mut(),
+                accounts: changed,
+            };
             {
                 let mut seen = std::collections::HashSet::new();
                 let mut cursor = 0;
@@ -741,7 +760,7 @@ where
     /// A failed constructor can still leave its factory's nonce increment.
     fn merge_contract_changes(
         handle: *mut ffi::EvmHandle,
-        db: &mut DB,
+        db: &mut Overlay<DB>,
         state: &mut EvmState,
     ) -> Result<(), EvmAdapterError<DB::Error>> {
         let mut cursor = 0;

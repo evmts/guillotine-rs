@@ -5,6 +5,7 @@
 //! that manage their own native handle.
 
 mod accounting;
+mod authorization;
 pub mod database_bridge;
 pub mod error;
 pub mod evm;

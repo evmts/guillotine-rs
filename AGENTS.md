@@ -18,6 +18,7 @@ Guidelines for maintainers and coding agents working on `guillotine-rs`, the REV
 
 - `src/guillotine_mini/ffi.rs` — Rust `extern "C"` declarations for the native C ABI. Must stay strictly synchronized with `vendor/guillotine-mini/root_c.zig` (enforced by `node .smithers/scripts/check-ffi-parity.mjs`).
 - `src/guillotine_mini/evm.rs` — `GuillotineMiniEvm<CTX>` adapter implementing REVM context mapping, `evm_reset` isolation, EIP-2930/EIP-4844 forwarding, lazy database callbacks, and `ResultAndState` extraction.
+- `src/guillotine_mini/authorization.rs` — EIP-7702 authorization processing and the `Overlay` database view that execution reads.
 - `src/guillotine_mini/database_bridge.rs` — Eager pre-state sync helpers (`sync_account_to_ffi`, `sync_storage_to_ffi`, `sync_storage_slots_to_ffi`) and lazy `StorageLoader` / `AccountLoader` C ABI callbacks.
 - `src/guillotine_mini/error.rs` — `EvmAdapterError<DbErr>` error taxonomy (`Db` vs `Ffi`).
 - `src/guillotine_mini/types.rs` — Zero-copy / fixed-width conversions between REVM/alloy primitives and C ABI byte arrays.
