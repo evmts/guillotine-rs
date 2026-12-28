@@ -201,16 +201,17 @@ pub fn Handlers(FrameType: type) type {
             else
                 0;
             // EIP-150: all but 1/64th (introduced in Tangerine Whistle)
-            // Before EIP-150: forward all remaining gas
+            // Before EIP-150 the requested gas is charged in full, so asking
+            // for more than remains runs out of gas.
             const max_gas = if (evm.hardfork.isAtLeast(.TANGERINE_WHISTLE))
                 gas_after_charge - (gas_after_charge / 64)
             else
-                gas_after_charge;
+                gas_limit;
             const available_gas_without_stipend = @min(gas_limit, max_gas);
 
             // Add gas stipend for value transfers (stipend is free, caller doesn't pay for it)
             const available_gas = if (value_arg > 0)
-                available_gas_without_stipend + GasConstants.CallStipend
+                available_gas_without_stipend +| GasConstants.CallStipend
             else
                 available_gas_without_stipend;
 
@@ -293,16 +294,17 @@ pub fn Handlers(FrameType: type) type {
             else
                 0;
             // EIP-150: all but 1/64th (introduced in Tangerine Whistle)
-            // Before EIP-150: forward all remaining gas
+            // Before EIP-150 the requested gas is charged in full, so asking
+            // for more than remains runs out of gas.
             const max_gas = if (evm.hardfork.isAtLeast(.TANGERINE_WHISTLE))
                 gas_after_charge - (gas_after_charge / 64)
             else
-                gas_after_charge;
+                gas_limit;
             const available_gas_without_stipend = @min(gas_limit, max_gas);
 
             // Add gas stipend for value transfers (stipend is free, caller doesn't pay for it)
             const available_gas = if (value_arg > 0)
-                available_gas_without_stipend + GasConstants.CallStipend
+                available_gas_without_stipend +| GasConstants.CallStipend
             else
                 available_gas_without_stipend;
 
@@ -382,11 +384,12 @@ pub fn Handlers(FrameType: type) type {
             else
                 0;
             // EIP-150: all but 1/64th (introduced in Tangerine Whistle)
-            // Before EIP-150: forward all remaining gas
+            // Before EIP-150 the requested gas is charged in full, so asking
+            // for more than remains runs out of gas.
             const max_gas = if (evm.hardfork.isAtLeast(.TANGERINE_WHISTLE))
                 gas_after_charge - (gas_after_charge / 64)
             else
-                gas_after_charge;
+                gas_limit;
             const available_gas = @min(gas_limit, max_gas);
 
             // NOW charge the total cost (base cost + forwarded gas)
@@ -464,11 +467,12 @@ pub fn Handlers(FrameType: type) type {
             else
                 0;
             // EIP-150: all but 1/64th (introduced in Tangerine Whistle)
-            // Before EIP-150: forward all remaining gas
+            // Before EIP-150 the requested gas is charged in full, so asking
+            // for more than remains runs out of gas.
             const max_gas = if (evm.hardfork.isAtLeast(.TANGERINE_WHISTLE))
                 gas_after_charge - (gas_after_charge / 64)
             else
-                gas_after_charge;
+                gas_limit;
             const available_gas = @min(gas_limit, max_gas);
 
             // NOW charge the total cost (base cost + forwarded gas)

@@ -30,14 +30,14 @@ has already executed another transaction.
 | libguillotine_mini.a  (vendor/guillotine-mini/root_c.zig, Zig 0.17.1) |
 |  - ExecutionContext owning *Evm + flat FFI staging buffers            |
 |  - Evm(.{}) interpreter, journal, EIP-2929/2930/4844 state            |
-|  - Vendored Voltaire primitives & precompiles                         |
+|  - Vendored Voltaire primitives and precompile dispatch               |
 +-----------------------------------+-----------------------------------+
                                     | Static C symbols linked by Cargo
                                     v
 +-----------------------------------------------------------------------+
 | Native Crypto Crates (Rust / C)                                       |
 |  - src/native_keccak.rs -> keccak-asm (keccak256 / keccak256_batch)   |
-|  - vendor/primitives/ffi/bn254_wrapper.rs -> ark-bn254, ark-bls12-381 |
+|  - src/native_precompile.rs -> the REVM precompile library            |
 |  - c-kzg = "=2.1.8" (+ blst) matching vendor/c-kzg/include headers    |
 +-----------------------------------------------------------------------+
 ```
@@ -58,7 +58,7 @@ The native boundary consists of 28 `extern "C"` functions declared in [`src/guil
 - **ABI Drift Protection:** `node .smithers/scripts/check-ffi-parity.mjs` parses both `ffi.rs` and `root_c.zig` to fail CI if any symbol name or argument arity diverges.
 - **Reverse Crypto FFI:** Zig precompiles and `KECCAK256` call back into Cargo-linked symbols:
   - `keccak256` / `keccak256_batch` / `keccak256_output_size` in [`src/native_keccak.rs`](../src/native_keccak.rs) (status codes `0 = SUCCESS`, `1 = INVALID_INPUT`, `2 = INVALID_OUTPUT_SIZE`).
-  - `bn254_*` / `bls12_381_*` in `vendor/primitives/ffi/bn254_wrapper.rs` (`Bn254Result` codes `0..=4`).
+  - `guillotine_rs_precompile_run` / `guillotine_rs_precompile_output` in [`src/native_precompile.rs`](../src/native_precompile.rs). The first call runs the REVM precompile for the active fork and holds its output for the thread. The second copies that output into the transaction arena. A panic becomes a failed call.
   - `c-kzg` (`=2.1.8`) C symbols verified against vendored headers in `vendor/c-kzg/include`.
 
 ## 2. REVM 30 Compatibility Layer
@@ -79,6 +79,10 @@ The native boundary consists of 28 `extern "C"` functions declared in [`src/guil
    - CALL, CALLCODE, DELEGATECALL and STATICCALL check the input length and any required offset, pay for the input expansion, then repeat for output before charging account access. A wide operand yields tag 11. Unaffordable expansion yields tag 8 and stops further checks. The input snapshot precedes any write of the returned prefix, even when the ranges overlap.
    - Tag 16 means CREATE or CREATE2 exceeded the Shanghai initcode limit of 49,152 bytes. A length wider than the host index fails first with tag 11. The initcode word fee precedes the offset check. Empty input skips the offset. CREATE2 consumes its salt after memory expansion. The limit applies to the executing frame, before a child exists.
    - Tag 15 signals an outer precompile reporting insufficient gas. The dispatcher uses the original destination address and selected fork even when the account stores code. This path consumes the execution budget and rolls back the transfer. It excludes initcode and leaves nested frame handling unchanged.
+   - Tag 17 signals any other precompile failure. The adapter reports the REVM error text as `PrecompileErrorWithContext`. Nested failures return zero to the caller and spend the forwarded gas.
+   - `lastContiguous` and `isPrecompile` in `vendor/primitives/precompiles/root.zig` decide which addresses dispatch and which start warm. The range ends at `0x11` from Prague, and Osaka adds P256VERIFY at `0x100`.
+   - EXTCODEHASH hashes the stored bytes, including an EIP-7702 designation. Missing and empty accounts return zero. The hash of each code buffer is kept for the transaction because a warm lookup costs 100 gas at any size.
+   - Before Tangerine Whistle a call pays for its full gas request, so a request above the remaining gas yields tag 7. EIP-150 introduced the 63/64 cap.
    - Constructor execution uses the same instruction tags. Tag 12 signals an address collision before the constructor starts. After it returns, the reserved 0xef prefix (13) takes priority over oversized runtime (14), then an unpaid deposit (7). Each rule applies only on forks that enforce it. An explicit REVERT keeps tag zero even when the gas balance is zero. A failed nested CREATE or CREATE2 returns zero to the parent and does not set the outer tag.
    - Tag 8 identifies an unaffordable memory expansion. Copy operations charge by word before expansion. CALL expands before paying access and forwarding gas. CREATE meters initcode words before expansion and pays the creation charge afterward. Tag 9 is the SSTORE sentry at 2,300 gas or less after validating the stack, starting in Istanbul. RETURN and REVERT share a range check before setting their completion flags. An empty range ignores the offset. Otherwise a length or offset wider than the host index type gives tag 11, while an unaffordable expansion gives tag 8. An explicit REVERT that spends its last gas on expansion remains a revert.
    - KECCAK256 first validates the length as a host index (tag 11). It charges 30 gas plus six per input word rounded up (tag 7 on exhaustion). An empty input skips the offset. A nonempty input needs a valid host offset (tag 11) and enough gas and frame space for the expanded range (tag 8).

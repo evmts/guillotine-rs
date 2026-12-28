@@ -8,71 +8,53 @@ pub const common = @import("common.zig");
 pub const PrecompileResult = common.PrecompileResult;
 pub const PrecompileError = common.PrecompileError;
 
-// Individual precompiles
-pub const ecrecover = @import("ecrecover.zig");
-pub const sha256 = @import("sha256.zig");
-pub const ripemd160 = @import("ripemd160.zig");
-pub const identity = @import("identity.zig");
-pub const modexp = @import("modexp.zig");
-pub const bn254_add = @import("bn254_add.zig");
-pub const bn254_mul = @import("bn254_mul.zig");
-pub const bn254_pairing = @import("bn254_pairing.zig");
-pub const blake2f = @import("blake2f.zig");
-pub const point_evaluation = @import("point_evaluation.zig");
-pub const bls12_g1_add = @import("bls12_g1_add.zig");
-pub const bls12_g1_mul = @import("bls12_g1_mul.zig");
-pub const bls12_g1_msm = @import("bls12_g1_msm.zig");
-pub const bls12_g2_add = @import("bls12_g2_add.zig");
-pub const bls12_g2_mul = @import("bls12_g2_mul.zig");
-pub const bls12_g2_msm = @import("bls12_g2_msm.zig");
-pub const bls12_pairing = @import("bls12_pairing.zig");
-pub const bls12_map_fp_to_g1 = @import("bls12_map_fp_to_g1.zig");
-pub const bls12_map_fp2_to_g2 = @import("bls12_map_fp2_to_g2.zig");
+/// EIP-7951: secp256r1 signature verification, active from Osaka.
+pub const P256VERIFY_ADDRESS: Address = Address.fromU256(0x100);
 
-// Utilities
-pub const utils = @import("utils.zig");
-
-/// Precompile contract addresses (0x01 through 0x13)
-pub const ECRECOVER_ADDRESS: Address = Address.fromU256(0x01);
-pub const SHA256_ADDRESS: Address = Address.fromU256(0x02);
-pub const RIPEMD160_ADDRESS: Address = Address.fromU256(0x03);
-pub const IDENTITY_ADDRESS: Address = Address.fromU256(0x04);
-pub const MODEXP_ADDRESS: Address = Address.fromU256(0x05);
-pub const ECADD_ADDRESS: Address = Address.fromU256(0x06);
-pub const ECMUL_ADDRESS: Address = Address.fromU256(0x07);
-pub const ECPAIRING_ADDRESS: Address = Address.fromU256(0x08);
-pub const BLAKE2F_ADDRESS: Address = Address.fromU256(0x09);
-pub const POINT_EVALUATION_ADDRESS: Address = Address.fromU256(0x0A);
-pub const BLS12_G1ADD_ADDRESS: Address = Address.fromU256(0x0B);
-pub const BLS12_G1MUL_ADDRESS: Address = Address.fromU256(0x0C);
-pub const BLS12_G1MSM_ADDRESS: Address = Address.fromU256(0x0D);
-pub const BLS12_G2ADD_ADDRESS: Address = Address.fromU256(0x0E);
-pub const BLS12_G2MUL_ADDRESS: Address = Address.fromU256(0x0F);
-pub const BLS12_G2MSM_ADDRESS: Address = Address.fromU256(0x10);
-pub const BLS12_PAIRING_ADDRESS: Address = Address.fromU256(0x11);
-pub const BLS12_MAP_FP_TO_G1_ADDRESS: Address = Address.fromU256(0x12);
-pub const BLS12_MAP_FP2_TO_G2_ADDRESS: Address = Address.fromU256(0x13);
+/// The last address in the contiguous range starting at one. Each fork
+/// extends the previous range, including on forks with no new precompiles.
+/// EIP-2537 ends at 0x11.
+pub fn lastContiguous(hardfork: Hardfork) u8 {
+    if (hardfork.isAtLeast(.PRAGUE)) return 0x11;
+    if (hardfork.isAtLeast(.CANCUN)) return 0x0a;
+    if (hardfork.isAtLeast(.ISTANBUL)) return 0x09;
+    if (hardfork.isAtLeast(.BYZANTIUM)) return 0x08;
+    return 0x04;
+}
 
 /// Check if an address is a precompile
 pub fn isPrecompile(address: Address, hardfork: Hardfork) bool {
     const addr_int = address.toU256();
-
-    // Each fork extends the previous range, including on later forks
-    // which introduce no new precompiles.
-    const last: u256 = if (hardfork.isAtLeast(.PRAGUE))
-        0x13
-    else if (hardfork.isAtLeast(.CANCUN))
-        0x0a
-    else if (hardfork.isAtLeast(.ISTANBUL))
-        0x09
-    else if (hardfork.isAtLeast(.BYZANTIUM))
-        0x08
-    else
-        0x04;
-    return addr_int >= 1 and addr_int <= last;
+    if (addr_int == 0x100) return hardfork.isAtLeast(.OSAKA);
+    return addr_int >= 1 and addr_int <= lastContiguous(hardfork);
 }
 
-/// Execute a precompile contract
+// Implemented by src/native_precompile.rs with the REVM precompile library.
+extern fn guillotine_rs_precompile_run(
+    fork: u8,
+    address: *const [20]u8,
+    input: [*]const u8,
+    input_len: usize,
+    gas_limit: u64,
+    gas_used: *u64,
+    output_len: *usize,
+) u8;
+extern fn guillotine_rs_precompile_output(output: [*]u8, len: usize) bool;
+
+const RunStatus = enum(u8) { success = 0, out_of_gas = 1, failed = 2, reverted = 3, invalid_argument = 4, _ };
+
+/// Forks that changed the set or the price of a precompile.
+fn precompileFork(hardfork: Hardfork) u8 {
+    if (hardfork.isAtLeast(.OSAKA)) return 6;
+    if (hardfork.isAtLeast(.PRAGUE)) return 5;
+    if (hardfork.isAtLeast(.CANCUN)) return 4;
+    if (hardfork.isAtLeast(.BERLIN)) return 3;
+    if (hardfork.isAtLeast(.ISTANBUL)) return 2;
+    if (hardfork.isAtLeast(.BYZANTIUM)) return 1;
+    return 0;
+}
+
+/// Execute a precompile contract. The output belongs to `allocator`.
 pub fn execute(
     allocator: std.mem.Allocator,
     address: Address,
@@ -80,33 +62,28 @@ pub fn execute(
     gas_limit: u64,
     hardfork: Hardfork,
 ) PrecompileError!PrecompileResult {
-    if (!isPrecompile(address, hardfork)) {
-        return error.NotImplemented;
-    }
+    if (!isPrecompile(address, hardfork)) return error.NotImplemented;
 
-    const addr_int = address.toU256();
-    return switch (addr_int) {
-        0x01 => ecrecover.execute(allocator, input, gas_limit),
-        0x02 => sha256.execute(allocator, input, gas_limit),
-        0x03 => ripemd160.execute(allocator, input, gas_limit),
-        0x04 => identity.execute(allocator, input, gas_limit),
-        0x05 => modexp.execute(allocator, input, gas_limit, hardfork),
-        0x06 => bn254_add.execute(allocator, input, gas_limit),
-        0x07 => bn254_mul.execute(allocator, input, gas_limit),
-        0x08 => bn254_pairing.execute(allocator, input, gas_limit),
-        0x09 => blake2f.execute(allocator, input, gas_limit),
-        0x0A => point_evaluation.execute(allocator, input, gas_limit),
-        0x0B => bls12_g1_add.execute(allocator, input, gas_limit),
-        0x0C => bls12_g1_mul.execute(allocator, input, gas_limit),
-        0x0D => bls12_g1_msm.execute(allocator, input, gas_limit),
-        0x0E => bls12_g2_add.execute(allocator, input, gas_limit),
-        0x0F => bls12_g2_mul.execute(allocator, input, gas_limit),
-        0x10 => bls12_g2_msm.execute(allocator, input, gas_limit),
-        0x11 => bls12_pairing.execute(allocator, input, gas_limit),
-        0x12 => bls12_map_fp_to_g1.execute(allocator, input, gas_limit),
-        0x13 => bls12_map_fp2_to_g2.execute(allocator, input, gas_limit),
-        else => error.NotImplemented,
-    };
+    var gas_used: u64 = 0;
+    var output_len: usize = 0;
+    const status: RunStatus = @fromBackingInt(guillotine_rs_precompile_run(
+        precompileFork(hardfork),
+        &address.bytes,
+        input.ptr,
+        input.len,
+        gas_limit,
+        &gas_used,
+        &output_len,
+    ));
+    switch (status) {
+        .success => {},
+        .out_of_gas => return error.OutOfGas,
+        else => return error.InvalidInput,
+    }
+    const output = try allocator.alloc(u8, output_len);
+    errdefer allocator.free(output);
+    if (!guillotine_rs_precompile_output(output.ptr, output.len)) return error.InvalidInput;
+    return .{ .output = output, .gas_used = gas_used };
 }
 
 test "isPrecompile - Frontier" {
@@ -143,15 +120,14 @@ test "isPrecompile - Prague" {
     const testing = std.testing;
 
     try testing.expect(isPrecompile(Address.fromU256(0x0B), .PRAGUE));
-    try testing.expect(isPrecompile(Address.fromU256(0x13), .PRAGUE));
-    try testing.expect(!isPrecompile(Address.fromU256(0x14), .PRAGUE));
+    try testing.expect(isPrecompile(Address.fromU256(0x11), .PRAGUE));
+    try testing.expect(!isPrecompile(Address.fromU256(0x12), .PRAGUE));
 }
 
-test "precompile - out of gas" {
+test "isPrecompile - Osaka" {
     const testing = std.testing;
-    const allocator = testing.allocator;
 
-    const input = @as([32]u8, @splat(0));
-    const result = sha256.execute(allocator, &input, 10);
-    try testing.expectError(error.OutOfGas, result);
+    try testing.expect(isPrecompile(P256VERIFY_ADDRESS, .OSAKA));
+    try testing.expect(!isPrecompile(P256VERIFY_ADDRESS, .PRAGUE));
+    try testing.expect(!isPrecompile(Address.fromU256(0x12), .OSAKA));
 }

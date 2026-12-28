@@ -212,8 +212,9 @@ check and memory expansion. If the transaction halts, all logs roll back.
 
 In an outer call, an active precompile takes priority over stored code at
 the destination. A precompile that reports insufficient gas yields
-`OutOfGas(Precompile)`. The identity precompile copies its input for
-15 gas plus three per 32-byte word, rounding a partial word up.
+`OutOfGas(Precompile)`. Any other failure yields
+`PrecompileErrorWithContext`. The adapter runs every precompile through
+REVM's own library, so results and prices follow the selected fork.
 
 Use REVM for processing new authorizations and their fees,
 custom transaction types and other exceptional halt reasons. These

@@ -76,6 +76,8 @@ pub fn Evm(comptime config: EvmConfig) type {
         balances: std.AutoHashMap(primitives.Address, u256),
         nonces: std.AutoHashMap(primitives.Address, u64),
         code: std.AutoHashMap(primitives.Address, []const u8),
+        /// Hash of each code buffer read by EXTCODEHASH in this transaction.
+        code_hashes: std.AutoHashMap(CodeKey, u256),
         access_list_manager: AccessListManager,
         gas_refund: u64,
         /// Balance, nonce and code changes made by this transaction, oldest first.
@@ -133,6 +135,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 .frames = undefined,
                 .storage = undefined,
                 .created_accounts = undefined,
+                .code_hashes = undefined,
                 .selfdestructed_accounts = undefined,
                 .touched_accounts = undefined,
                 .balances = undefined,
@@ -226,6 +229,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.selfdestructed_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
             self.touched_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
             self.account_journal = .empty;
+            self.code_hashes = std.AutoHashMap(CodeKey, u256).init(arena_allocator);
 
             // Set blob versioned hashes for EIP-4844
             // CRITICAL: Must copy blob hashes into arena to ensure correct lifetime
@@ -571,21 +575,16 @@ pub fn Evm(comptime config: EvmConfig) type {
 
             // Pre-warm precompiles
             // EIP-2929: Precompiles are always warm at transaction start
-            // Determine number of precompiles based on hardfork
-            // Berlin-Istanbul: 0x01-0x09 (9 precompiles: ECRECOVER through BLAKE2F)
-            // Cancun+: 0x01-0x0A (10 precompiles, added KZG point evaluation at 0x0A via EIP-4844)
-            // Prague+: 0x01-0x12 (19 precompiles, added BLS12-381 operations at 0x0B-0x12 via EIP-2537)
-            const precompile_count: usize = if (self.hardfork.isAtLeast(.PRAGUE))
-                0x12 // Prague: All precompiles including BLS12-381
-            else if (self.hardfork.isAtLeast(.CANCUN))
-                0x0A // Cancun: Includes KZG point evaluation
-            else
-                0x09; // Berlin-Istanbul: Up to BLAKE2F
-
+            // The dispatcher owns the active range, so a warm address is
+            // always one that executes as a precompile.
             var precompile_addrs: [0x12]primitives.Address = undefined;
-            var i: usize = 0;
-            while (i < precompile_count) : (i += 1) {
-                precompile_addrs[i] = primitives.Address.fromU256(i + 1);
+            var precompile_count: usize = precompiles.lastContiguous(self.hardfork);
+            for (precompile_addrs[0..precompile_count], 1..) |*entry, i| {
+                entry.* = primitives.Address.fromU256(i);
+            }
+            if (precompiles.isPrecompile(precompiles.P256VERIFY_ADDRESS, self.hardfork)) {
+                precompile_addrs[precompile_count] = precompiles.P256VERIFY_ADDRESS;
+                precompile_count += 1;
             }
             try self.preWarmAddresses(precompile_addrs[0..precompile_count]);
         }
@@ -704,7 +703,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                     ) catch |err| {
                         return CallResult{
                             .success = false,
-                            .halt = if (err == error.OutOfGas) .precompile_out_of_gas else .none,
+                            .halt = if (err == error.OutOfGas) .precompile_out_of_gas else .precompile_failed,
                             .gas_left = 0,
                             .output = &[_]u8{},
                             .refund_counter = self.gas_refund,
@@ -1187,8 +1186,9 @@ pub fn Evm(comptime config: EvmConfig) type {
 
             // Get code for the target address
             const code = self.get_code(address);
+            const is_precompile = precompiles.isPrecompile(address, self.hardfork);
             // std.debug.print("DEBUG inner_call: address={any} code.len={} frames={}\n", .{address.bytes, code.len, self.frames.items.len});
-            if (code.len == 0) {
+            if (code.len == 0 or is_precompile) {
                 // Check for JavaScript custom precompile handler first
                 const root_c = @import("root_c.zig");
                 var output_len: usize = 0;
@@ -1234,7 +1234,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 }
 
                 // Check if this is a standard precompile address (hardfork-aware)
-                if (precompiles.isPrecompile(address, self.hardfork)) {
+                if (is_precompile) {
                     // Use the precompiles module to handle all precompile execution
                     const result = precompiles.execute(
                         self.arena.allocator(),
@@ -1242,9 +1242,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                         input,
                         gas,
                         self.hardfork,
-                    ) catch |err| {
-                        // On error, return failure
-                        std.debug.print("Precompile execution error: {}\n", .{err});
+                    ) catch {
                         self.revertTo(saved);
                         return makeFailure(self.arena.allocator(), 0);
                     };
@@ -1620,6 +1618,26 @@ pub fn Evm(comptime config: EvmConfig) type {
         pub fn get_balance(self: *Self, address: primitives.Address) u256 {
             if (self.host) |h| return h.getBalance(address);
             return self.balances.get(address) orelse 0;
+        }
+
+        /// Loaded code is immutable for the transaction, so its location and
+        /// length identify it.
+        const CodeKey = struct { ptr: usize, len: usize };
+
+        /// Hash stored code once per transaction. EXTCODEHASH costs 100 gas on
+        /// a warm account whatever the code size. A host may reuse its buffers,
+        /// so its code is hashed on every read.
+        pub fn codeHash(self: *Self, code: []const u8) !u256 {
+            if (self.host != null) return hashWord(code);
+            const entry = try self.code_hashes.getOrPut(.{ .ptr = @intFromPtr(code.ptr), .len = code.len });
+            if (!entry.found_existing) entry.value_ptr.* = hashWord(code);
+            return entry.value_ptr.*;
+        }
+
+        fn hashWord(bytes: []const u8) u256 {
+            var hash: [32]u8 = undefined;
+            std.crypto.hash.sha3.Keccak256.hash(bytes, &hash, .{});
+            return std.mem.readInt(u256, &hash, .big);
         }
 
         /// Get code for an address

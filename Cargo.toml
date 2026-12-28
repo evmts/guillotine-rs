@@ -19,10 +19,6 @@ default = []
 full-guillotine = []
 
 [dependencies]
-ark-bls12-381 = "0.5"
-ark-bn254 = "0.5"
-ark-ec = "0.5"
-ark-ff = "0.5"
 # The Zig build uses headers from this exact c-kzg release.
 c-kzg = "=2.1.8"
 keccak-asm = "0.1"

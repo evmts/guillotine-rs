@@ -582,6 +582,9 @@ where
                 14 => Some(HaltReason::CreateContractSizeLimit),
                 15 => Some(HaltReason::OutOfGas(OutOfGasError::Precompile)),
                 16 => Some(HaltReason::CreateInitCodeSizeLimit),
+                17 => Some(HaltReason::PrecompileErrorWithContext(
+                    crate::native_precompile::take_error().unwrap_or_default(),
+                )),
                 _ => return Err(EvmAdapterError::Ffi("evm_halt_reason")),
             };
             if let Some(reason) = halt {

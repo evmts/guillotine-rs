@@ -45,7 +45,8 @@
   expose committed deletions through `evm_balance_account_deleted`,
   omit destroyed legacy touches using `evm_legacy_touch_survives`,
   retain active precompile ranges across intermediate forks in
-  `primitives/precompiles/root.zig`, look up recent block hashes through
+  `primitives/precompiles/root.zig` and warm the same addresses, hash stored
+  code for EXTCODEHASH, charge the full gas request before EIP-150, look up recent block hashes through
   `evm_set_block_hash_loader`, restore failed nested frames through
   one checkpoint, retain the final async frame through result extraction,
   preserve the caller's value under `DELEGATECALL`, and load
@@ -63,14 +64,15 @@
   code size ceiling and initial nonce of one apply from Spurious Dragon.
   Frontier preserves constructor effects on an unpaid code deposit. From
   London, deploying runtime code with a leading 0xef fails and rolls back.
-- `primitives/` contains the Zig primitives, crypto and precompile modules and
-  the curve wrappers from [Voltaire
+- `primitives/` contains the Zig primitives, crypto and precompile dispatch from
+  [Voltaire
   9fedbe3](https://github.com/evmts/voltaire/tree/9fedbe3e45e098fd0d9f47d3c336e9b2a4c5f402).
   The Keccak C ABI implementation lives in `src/native_keccak.rs`. The SSTORE
   gas function charges 800 for unchanged and dirty writes on Istanbul and
-  the EIP-2929 reset cost of 2,900 from Berlin onward. The KZG
-  precompile verifies the SHA-256 versioned hash and initializes the trusted
-  setup on first use.
+  the EIP-2929 reset cost of 2,900 from Berlin onward. The
+  precompile implementations live in REVM and run through
+  `src/native_precompile.rs`. The upstream handlers and the Rust curve wrapper
+  are not vendored.
 - `c-kzg/` contains the Zig bindings and trusted setup from the same Voltaire
   revision, plus headers from [c-kzg
   2.1.8](https://crates.io/crates/c-kzg/2.1.8). Keep the headers in sync with the

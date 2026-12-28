@@ -24,11 +24,8 @@ pub use guillotine_mini::{EvmAdapterError, GuillotineMiniEvm};
 // The Zig archive calls the C symbols supplied by this Cargo dependency.
 extern crate c_kzg as _;
 
-// The vendored enums reserve unused return codes for their public C ABI.
-#[allow(dead_code, clippy::manual_is_multiple_of)]
-#[path = "../vendor/primitives/ffi/bn254_wrapper.rs"]
-mod bn254_wrapper;
 mod native_keccak;
+mod native_precompile;
 
 #[cfg(feature = "full-guillotine")]
 pub mod full_ffi;

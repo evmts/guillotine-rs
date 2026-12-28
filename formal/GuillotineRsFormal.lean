@@ -1672,4 +1672,44 @@ theorem call_copy_bounds (idx limit len off gas expansion returned i : Nat)
     i < returned ∧ off + i < limit :=
   ⟨by omega, output_read_fits idx limit len off gas expansion i ok (by omega)⟩
 
+/-- Last contiguous precompile address by milestone: 0 Frontier, 1 Byzantium,
+    2 Istanbul, 3 Cancun, 4 Prague and 5 Osaka. -/
+def lastPrecompile (fork : Nat) : Nat :=
+  if 4 ≤ fork then 17 else if fork = 3 then 10 else if fork = 2 then 9
+  else if fork = 1 then 8 else 4
+
+/-- The dispatcher and the initial warm set share this predicate. -/
+def activePrecompile (fork addr : Nat) : Prop :=
+  (1 ≤ addr ∧ addr ≤ lastPrecompile fork) ∨ (addr = 256 ∧ 5 ≤ fork)
+
+theorem precompile_stays_active (f g addr : Nat) (h : f ≤ g)
+    (active : activePrecompile f addr) : activePrecompile g addr := by
+  unfold activePrecompile lastPrecompile at *
+  split at active <;> split <;> (repeat' split at active) <;> (repeat' split) <;> omega
+
+theorem p256_active_iff (fork : Nat) : activePrecompile fork 256 ↔ 5 ≤ fork := by
+  unfold activePrecompile lastPrecompile
+  (repeat' split) <;> omega
+
+theorem no_precompile_in_gap (fork addr : Nat) (low : 17 < addr) (p256 : addr ≠ 256) :
+    ¬ activePrecompile fork addr := by
+  unfold activePrecompile lastPrecompile
+  (repeat' split) <;> omega
+
+/-- Before EIP-150 a call pays its fixed cost and its whole gas request. -/
+def legacyCall (remaining cost request : Nat) : Option Nat :=
+  if cost + request ≤ remaining then some (remaining - cost - request) else none
+
+theorem legacy_call_exhausts_iff (remaining cost request : Nat) :
+    legacyCall remaining cost request = none ↔ remaining < cost + request := by
+  unfold legacyCall
+  split <;> simp <;> omega
+
+theorem legacy_call_conserves (remaining cost request rest : Nat)
+    (h : legacyCall remaining cost request = some rest) :
+    rest + cost + request = remaining := by
+  unfold legacyCall at h
+  split at h <;> simp at h
+  omega
+
 end GuillotineRsFormal

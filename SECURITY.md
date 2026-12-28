@@ -25,10 +25,10 @@ We aim to acknowledge reports within 48 hours and provide a remediation plan or 
 `guillotine-rs` bridges untrusted EVM bytecode, calldata, access lists, and precompile inputs across a Rust <-> Zig <-> C FFI boundary:
 
 - **In Scope:**
-  - Memory safety violations (use-after-free, buffer overflows, out-of-bounds reads/writes, null-pointer dereferences, leaks across `evm_reset` / `evm_destroy`) at the Rust/Zig C ABI boundary (`src/guillotine_mini/ffi.rs`, `src/guillotine_mini/database_bridge.rs`, `src/native_keccak.rs`, `vendor/guillotine-mini/root_c.zig`).
+  - Memory safety violations (use-after-free, buffer overflows, out-of-bounds reads/writes, null-pointer dereferences, leaks across `evm_reset` / `evm_destroy`) at the Rust/Zig C ABI boundary (`src/guillotine_mini/ffi.rs`, `src/guillotine_mini/database_bridge.rs`, `src/native_keccak.rs`, `src/native_precompile.rs`, `vendor/guillotine-mini/root_c.zig`).
   - Cross-transaction state leakage across `evm_reset` (storage slots, EIP-2930 warm/cold access lists, EIP-4844 blob hashes, logs, gas refunds, or dangling loader callbacks).
   - Consensus or execution divergence against REVM / Ethereum execution specs within the adapter's documented call-execution scope.
-  - Cryptographic bugs in linked precompiles (`keccak-asm`, `ark-bn254`, `ark-bls12-381`, `c-kzg`, `blst`) or header drift between `vendor/c-kzg/include` and `Cargo.toml` (`c-kzg = "=2.1.8"`).
+  - Cryptographic bugs in linked precompiles (`keccak-asm`, `revm-precompile`, `c-kzg`, `blst`) or header drift between `vendor/c-kzg/include` and `Cargo.toml` (`c-kzg = "=2.1.8"`).
 - **Out of Scope / Known Limitations:**
   - Full Ethereum transaction validation, fee/nonce/coinbase accounting, and top-level `CREATE` parity (explicitly documented as out-of-adapter scope and tracked in [#2](https://github.com/evmts/guillotine-rs/issues/2)).
   - Supply-chain compromise of the local Zig/Rust compiler toolchain.

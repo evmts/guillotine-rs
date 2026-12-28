@@ -1486,10 +1486,6 @@ dependencies = [
 name = "guillotine-rs"
 version = "0.1.4"
 dependencies = [
- "ark-bls12-381",
- "ark-bn254",
- "ark-ec",
- "ark-ff 0.5.0",
  "c-kzg",
  "criterion",
  "hex",

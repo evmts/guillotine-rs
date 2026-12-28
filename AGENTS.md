@@ -22,6 +22,7 @@ Guidelines for maintainers and coding agents working on `guillotine-rs`, the REV
 - `src/guillotine_mini/error.rs` — `EvmAdapterError<DbErr>` error taxonomy (`Db` vs `Ffi`).
 - `src/guillotine_mini/types.rs` — Zero-copy / fixed-width conversions between REVM/alloy primitives and C ABI byte arrays.
 - `src/native_keccak.rs` — Exported `keccak256` / `keccak256_batch` / `keccak256_output_size` C ABI symbols linked by Zig.
+- `src/native_precompile.rs` — Exported `guillotine_rs_precompile_run` / `guillotine_rs_precompile_output` symbols. Zig decides which precompiles are active and REVM's library executes them.
 - `vendor/` — Pinned Zig sources (`guillotine-mini`, `primitives`, `c-kzg` headers matching `c-kzg = "=2.1.8"`). See [vendor/README.md](vendor/README.md).
 - `formal/` — Lean 4 formal specification (`GuillotineRsFormal.lean`) with zero `sorry` and zero custom axioms.
 - `benches/` — `evm_bench.rs` (multi-workload latency/throughput benchmark with warmup and p50/p95/p99) and `transaction.rs`.

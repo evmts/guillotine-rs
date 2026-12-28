@@ -299,10 +299,11 @@ pub fn Handlers(FrameType: type) type {
                 @as(u64, 400);
             try frame.consumeGas(access_cost);
 
-            // For Frame, return empty code hash
-            // Empty code hash = keccak256("")
-            const empty_hash: u256 = 0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470;
-            try frame.pushStack(empty_hash);
+            // Hash the stored bytes, including an EIP-7702 designation. EIP-1052
+            // returns zero for an account that is missing or empty.
+            const code = try externalCode(frame, ext_addr);
+            const missing = code.len == 0 and evm.get_balance(ext_addr) == 0 and evm.getNonce(ext_addr) == 0;
+            try frame.pushStack(if (missing) 0 else try evm.codeHash(code));
             frame.pc += 1;
         }
 
