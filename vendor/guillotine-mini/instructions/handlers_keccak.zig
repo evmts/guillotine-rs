@@ -39,10 +39,7 @@ pub fn Handlers(FrameType: type) type {
                 frame.memory_size = @max(frame.memory_size, aligned);
 
                 // Every byte lies below the checked, representable end of the range.
-                const data = try frame.allocator.alloc(u8, len);
-                for (data, 0..) |*byte, i| {
-                    byte.* = frame.readMemory(@intCast(start + i));
-                }
+                const data = try frame.memorySlice(@intCast(start), @intCast(len));
 
                 // Compute Keccak-256 hash using std library
                 var hash_bytes: [32]u8 = undefined;

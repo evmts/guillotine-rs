@@ -295,11 +295,11 @@ PROPTEST_CASES=1024 cargo test --locked --test properties
 [execution-spec-tests](https://github.com/ethereum/execution-spec-tests) release.
 Each transaction must be valid or rejected as the fixture says, return REVM's
 result, and leave the fixture's post-state. This release covers Frontier through
-Prague with more than 43,000 transactions.
+Osaka with more than 60,000 transactions. CI runs all of them.
 
 ```sh
-curl -LO https://github.com/ethereum/execution-spec-tests/releases/download/v5.4.0/fixtures_stable.tar.gz
-tar xzf fixtures_stable.tar.gz fixtures/state_tests
+curl -LO https://github.com/ethereum/execution-spec-tests/releases/download/v5.4.0/fixtures_develop.tar.gz
+tar xzf fixtures_develop.tar.gz fixtures/state_tests
 STATE_FIXTURES="$PWD/fixtures/state_tests" cargo test --release --locked --test state_fixtures -- --nocapture
 ```
 
@@ -327,7 +327,7 @@ cargo bench --locked --bench transaction
 |---|---|---|
 | Lean | 171 theorems across 3 modules, including CALL range ordering and copy bounds, creation limits, identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, MCOPY rounding, padded copy charges, output bounds, log costs and ranges, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
-| [Memory review](MEMORY.md) | 35 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
+| [Memory review](MEMORY.md) | 36 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |
 | Differential tests | Halt reasons and fees, blob fees, random CLZ inputs, historical lookups and binary operations checked against REVM output | `PROPTEST_CASES=1024 cargo test --locked --test properties` |
 | Benchmarks | Fresh, reused and delegated ADD calls, designated sender fees, contract sender rejection, paid rejected deployments, INVALID, unknown and inactive instructions, three kinds of gas exhaustion, paid calls with and without a blob, IQR and percentiles | `BENCH_ITERS=200 cargo bench --locked --bench evm_bench` |

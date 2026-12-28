@@ -33,33 +33,35 @@ const StorageKeyContext = struct {
     }
 };
 
+// Insertion order lets a failed frame drop exactly the entries it added.
+const Addresses = std.array_hash_map.Custom(Address, void, AddressContext, false);
 const StorageSlots = std.array_hash_map.Custom(StorageKey, void, StorageKeyContext, false);
 
 /// Manages warm/cold access state for EIP-2929
 pub const AccessListManager = struct {
     allocator: Allocator,
-    warm_addresses: std.AutoHashMap(Address, void),
+    warm_addresses: Addresses,
     warm_storage_slots: StorageSlots,
 
     /// Initialize empty access list manager
     pub fn init(allocator: Allocator) AccessListManager {
         return .{
             .allocator = allocator,
-            .warm_addresses = std.AutoHashMap(Address, void).init(allocator),
+            .warm_addresses = .empty,
             .warm_storage_slots = .empty,
         };
     }
 
     /// Clean up resources
     pub fn deinit(self: *AccessListManager) void {
-        self.warm_addresses.deinit();
+        self.warm_addresses.deinit(self.allocator);
         self.warm_storage_slots.deinit(self.allocator);
     }
 
     /// Access an address and return gas cost (warm=100, cold=2600)
     /// EIP-2929: First access is cold, subsequent accesses are warm
     pub fn accessAddress(self: *AccessListManager, addr: Address) !u64 {
-        const entry = try self.warm_addresses.getOrPut(addr);
+        const entry = try self.warm_addresses.getOrPut(self.allocator, addr);
         return if (entry.found_existing)
             gas_constants.WarmStorageReadCost
         else
@@ -80,7 +82,7 @@ pub const AccessListManager = struct {
     /// Pre-warm multiple addresses (marks them as already accessed)
     pub fn preWarmAddresses(self: *AccessListManager, addresses: []const Address) !void {
         for (addresses) |addr| {
-            _ = try self.warm_addresses.getOrPut(addr);
+            _ = try self.warm_addresses.getOrPut(self.allocator, addr);
         }
     }
 
@@ -95,7 +97,7 @@ pub const AccessListManager = struct {
     pub fn preWarmFromAccessList(self: *AccessListManager, access_list: AccessList) !void {
         for (access_list) |entry| {
             // Pre-warm address
-            _ = try self.warm_addresses.getOrPut(entry.address);
+            _ = try self.warm_addresses.getOrPut(self.allocator, entry.address);
 
             // Pre-warm storage keys (convert Hash to u256)
             for (entry.storage_keys) |key_hash| {
@@ -123,36 +125,24 @@ pub const AccessListManager = struct {
         self.warm_storage_slots.clearRetainingCapacity();
     }
 
-    /// Create snapshot for nested call revert handling
-    pub fn snapshot(self: *const AccessListManager) !AccessListSnapshot {
-        var addresses = try self.warm_addresses.clone();
-        errdefer addresses.deinit();
+    /// Mark the current set sizes for nested call revert handling.
+    pub fn snapshot(self: *const AccessListManager) AccessListSnapshot {
         return .{
-            .allocator = self.allocator,
-            .addresses = addresses,
-            .slots = try self.warm_storage_slots.clone(self.allocator),
+            .addresses = self.warm_addresses.count(),
+            .slots = self.warm_storage_slots.count(),
         };
     }
 
-    /// Restore from snapshot (for nested call reverts), taking ownership of it.
+    /// Drop every entry added since the snapshot. This never allocates.
     pub fn restore(self: *AccessListManager, snap: AccessListSnapshot) void {
-        self.deinit();
-        self.* = .{
-            .allocator = snap.allocator,
-            .warm_addresses = snap.addresses,
-            .warm_storage_slots = snap.slots,
-        };
+        // The sets can already be empty when a finished transaction rolls back.
+        self.warm_addresses.shrinkRetainingCapacity(@min(snap.addresses, self.warm_addresses.count()));
+        self.warm_storage_slots.shrinkRetainingCapacity(@min(snap.slots, self.warm_storage_slots.count()));
     }
 };
 
-/// Snapshot of warm sets for nested call revert handling
+/// Sizes of the warm sets when a frame starts. Entries are only appended.
 pub const AccessListSnapshot = struct {
-    allocator: Allocator,
-    addresses: std.AutoHashMap(Address, void),
-    slots: StorageSlots,
-
-    pub fn deinit(self: *AccessListSnapshot) void {
-        self.addresses.deinit();
-        self.slots.deinit(self.allocator);
-    }
+    addresses: usize,
+    slots: usize,
 };

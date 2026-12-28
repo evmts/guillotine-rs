@@ -19,6 +19,7 @@ const StorageInjector = storage_injector.StorageInjector;
 const storage_mod = @import("storage.zig");
 const async_executor_mod = @import("async_executor.zig");
 const access_list_manager_mod = @import("access_list_manager.zig");
+const Bytecode = @import("bytecode.zig").Bytecode;
 const AccessListManager = access_list_manager_mod.AccessListManager;
 const AccessListSnapshot = access_list_manager_mod.AccessListSnapshot;
 
@@ -68,16 +69,23 @@ pub fn Evm(comptime config: EvmConfig) type {
         pub const CallOrContinueInput = AsyncExecutorType.CallOrContinueInput;
         pub const CallOrContinueOutput = AsyncExecutorType.CallOrContinueOutput;
 
-        frames: std.ArrayList(FrameType),
+        /// Live frames. The handle keeps the capacity for the deepest call chain.
+        frames: std.ArrayList(FrameType) = .empty,
+        /// Scratch memory for the stack, memory and output of the frame at each
+        /// depth. A new frame reuses the arena of the last one at its depth, so
+        /// a transaction holds memory for its live frames and not for every call.
+        frame_arenas: std.ArrayList(std.heap.ArenaAllocator) = .empty,
         storage: Storage,
         created_accounts: std.AutoHashMap(primitives.Address, void),
-        selfdestructed_accounts: std.AutoHashMap(primitives.Address, void), // EIP-6780: Track accounts marked for deletion
+        selfdestructed_accounts: std.array_hash_map.Auto(primitives.Address, void), // EIP-6780: Track accounts marked for deletion
         touched_accounts: std.AutoHashMap(primitives.Address, void), // Pre-Paris: Track touched accounts for deletion if empty
         balances: std.AutoHashMap(primitives.Address, u256),
         nonces: std.AutoHashMap(primitives.Address, u64),
         code: std.AutoHashMap(primitives.Address, []const u8),
         /// Hash of each code buffer read by EXTCODEHASH in this transaction.
         code_hashes: std.AutoHashMap(CodeKey, u256),
+        /// Jump destinations of each stored code buffer run in this transaction.
+        analyses: std.AutoHashMap(CodeKey, Bytecode),
         access_list_manager: AccessListManager,
         gas_refund: u64,
         /// Balance, nonce and code changes made by this transaction, oldest first.
@@ -132,10 +140,10 @@ pub fn Evm(comptime config: EvmConfig) type {
             }
 
             self.* = Self{
-                .frames = undefined,
                 .storage = undefined,
                 .created_accounts = undefined,
                 .code_hashes = undefined,
+                .analyses = undefined,
                 .selfdestructed_accounts = undefined,
                 .touched_accounts = undefined,
                 .balances = undefined,
@@ -200,6 +208,57 @@ pub fn Evm(comptime config: EvmConfig) type {
         /// Clean up resources
         pub fn deinit(self: *Self) void {
             self.arena.deinit();
+            for (self.frame_arenas.items) |*arena| arena.deinit();
+            self.frame_arenas.deinit(self.allocator);
+            self.frames.deinit(self.allocator);
+        }
+
+        /// The outer frame at depth 0 and nested frames down to the depth limit.
+        const max_frames: usize = @as(usize, config.max_call_depth) + 1;
+        /// Memory that an idle handle keeps for its next transaction.
+        const retained_state: usize = 256 * 1024;
+        const retained_frame: usize = 32 * 1024;
+        const retained_depth: usize = 8;
+
+        /// Return to the state after `init`, keeping a bounded amount of memory.
+        pub fn reset(self: *Self) void {
+            var arena = self.arena;
+            var frame_arenas = self.frame_arenas;
+            const frames = self.frames;
+            _ = arena.reset(.{ .retain_with_limit = retained_state });
+            while (frame_arenas.items.len > retained_depth) {
+                var last = frame_arenas.pop().?;
+                last.deinit();
+            }
+            // The state maps are empty after init, so the arena can be replaced.
+            self.init(self.allocator, null, self.hardfork, null, null);
+            self.arena = arena;
+            self.frame_arenas = frame_arenas;
+            self.frames = frames;
+            self.frames.clearRetainingCapacity();
+        }
+
+        /// Start a frame at the next depth. `stored` code is immutable for the
+        /// transaction and analyzed once. Init code borrows the creator's memory,
+        /// where a later creation can place different bytes.
+        pub fn pushFrame(self: *Self, code: []const u8, stored: bool, gas: i64, caller: primitives.Address, address: primitives.Address, value: u256, calldata: []const u8, is_static: bool) !void {
+            const depth = self.frames.items.len;
+            if (depth == self.frame_arenas.items.len) {
+                try self.frame_arenas.append(self.allocator, std.heap.ArenaAllocator.init(self.allocator));
+            }
+            const arena = &self.frame_arenas.items[depth];
+            _ = arena.reset(.{ .retain_with_limit = retained_frame });
+            const scratch = arena.allocator();
+            var frame = try FrameType.init(scratch, &.{}, gas, caller, address, value, calldata, @ptrCast(self), self.hardfork, is_static);
+            frame.bytecode = if (stored and self.host == null) try self.analyze(code) else try Bytecode.init(scratch, code);
+            try self.frames.append(self.allocator, frame);
+        }
+
+        fn analyze(self: *Self, code: []const u8) !Bytecode {
+            const entry = try self.analyses.getOrPut(.{ .ptr = @intFromPtr(code.ptr), .len = code.len });
+            errdefer _ = self.analyses.remove(entry.key_ptr.*);
+            if (!entry.found_existing) entry.value_ptr.* = try Bytecode.init(self.arena.allocator(), code);
+            return entry.value_ptr.*;
         }
 
         /// Get the active fork based on block context (handles fork transitions)
@@ -217,19 +276,21 @@ pub fn Evm(comptime config: EvmConfig) type {
             // Discard any abandoned async transaction before reusing the handle.
             self.finishTransaction(false);
             // Preserve state installed by the caller before execution.
-            self.storage.original_storage.clearRetainingCapacity();
-            self.storage.clearTransient();
+            self.storage.beginTransaction();
             self.gas_refund = 0;
             self.access_list_manager = AccessListManager.init(arena_allocator);
-            self.frames = .empty;
-            // The configured call-depth bound is known before execution.
-            try self.frames.ensureTotalCapacityPrecise(arena_allocator, @as(usize, config.max_call_depth) + 1);
+            // The configured call-depth bound is known before execution, so
+            // neither list moves while frames point into it.
+            self.frames.clearRetainingCapacity();
+            try self.frames.ensureTotalCapacityPrecise(self.allocator, max_frames);
+            try self.frame_arenas.ensureTotalCapacityPrecise(self.allocator, max_frames);
             self.logs = .empty;
             self.created_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
-            self.selfdestructed_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
+            self.selfdestructed_accounts = .empty;
             self.touched_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
             self.account_journal = .empty;
             self.code_hashes = std.AutoHashMap(CodeKey, u256).init(arena_allocator);
+            self.analyses = std.AutoHashMap(CodeKey, Bytecode).init(arena_allocator);
 
             // Set blob versioned hashes for EIP-4844
             // CRITICAL: Must copy blob hashes into arena to ensure correct lifetime
@@ -305,48 +366,35 @@ pub fn Evm(comptime config: EvmConfig) type {
             if (self.host) |h| h.setCode(addr, new_code) else try self.code.put(addr, new_code);
         }
 
-        /// Everything a failed CALL or CREATE frame must undo. The maps are copies
-        /// in the transaction arena, so `revertTo` swaps them in and cannot fail.
+        /// Everything a failed CALL or CREATE frame must undo, as positions in
+        /// append-only records. Taking one copies no state, so its cost does not
+        /// grow with the slots and accounts the transaction has touched.
         const Checkpoint = struct {
             gas_refund: u64,
             log_count: usize,
             account_change_count: usize,
+            storage_change_count: usize,
+            selfdestructed_count: usize,
             access_list: AccessListSnapshot,
-            selfdestructed_accounts: std.AutoHashMap(primitives.Address, void),
-            storage: std.AutoHashMap(StorageKey, u256),
-            original_storage: std.AutoHashMap(StorageKey, u256),
-            fresh_storage: std.AutoHashMap([20]u8, void),
-            transient: std.AutoHashMap(StorageKey, u256),
         };
 
-        /// Capture the state before a frame changes it. A frame that succeeds needs
+        /// Mark the state before a frame changes it. A frame that succeeds needs
         /// no commit: its journal entries stay available to its callers' checkpoints.
-        fn checkpoint(self: *Self) !Checkpoint {
-            var slots = try self.storage.storage.clone();
-            if (self.host) |h| {
-                // The host cannot list its slots, but only written ones can change.
-                var written = self.storage.original_storage.keyIterator();
-                while (written.next()) |key| {
-                    try slots.put(key.*, h.getStorage(.{ .bytes = key.address }, key.slot));
-                }
-            }
+        fn checkpoint(self: *const Self) Checkpoint {
             return .{
                 .gas_refund = self.gas_refund,
                 .log_count = self.logs.items.len,
                 .account_change_count = self.account_journal.items.len,
-                .access_list = try self.access_list_manager.snapshot(),
-                .selfdestructed_accounts = try self.selfdestructed_accounts.clone(),
-                .storage = slots,
-                .original_storage = try self.storage.original_storage.clone(),
-                .fresh_storage = try self.storage.fresh.clone(),
-                .transient = try self.storage.transient.clone(),
+                .storage_change_count = self.storage.journal.items.len,
+                .selfdestructed_count = self.selfdestructed_accounts.count(),
+                .access_list = self.access_list_manager.snapshot(),
             };
         }
 
         /// Keep the same rollback boundary for the initial transfer and the
         /// whole call tree. Even a zero-value transaction can move funds inside.
         pub fn beginTransaction(self: *Self, caller: primitives.Address, address: primitives.Address, value: u256) !void {
-            self.transaction_checkpoint = try self.checkpoint();
+            self.transaction_checkpoint = self.checkpoint();
             errdefer self.finishTransaction(false);
             if (value == 0) {
                 if (self.hardfork.isBefore(.SPURIOUS_DRAGON) and self.host == null) {
@@ -386,19 +434,10 @@ pub fn Evm(comptime config: EvmConfig) type {
                 }
             }
             self.access_list_manager.restore(saved.access_list);
-            self.selfdestructed_accounts = saved.selfdestructed_accounts;
-            if (self.host) |h| {
-                // A slot first written after the checkpoint still had its original value then.
-                var written = self.storage.original_storage.iterator();
-                while (written.next()) |slot| {
-                    const key = slot.key_ptr.*;
-                    h.setStorage(.{ .bytes = key.address }, key.slot, saved.storage.get(key) orelse slot.value_ptr.*);
-                }
-            }
-            self.storage.storage = saved.storage;
-            self.storage.original_storage = saved.original_storage;
-            self.storage.fresh = saved.fresh_storage;
-            self.storage.transient = saved.transient;
+            // Accounts are only appended until the transaction clears the set.
+            const kept = @min(saved.selfdestructed_count, self.selfdestructed_accounts.count());
+            self.selfdestructed_accounts.shrinkRetainingCapacity(kept);
+            self.storage.revertTo(saved.storage_change_count);
         }
 
         /// Put back a journalled value. Changes are undone newest first, so an
@@ -780,20 +819,8 @@ pub fn Evm(comptime config: EvmConfig) type {
             }
 
             // Create and push frame onto stack
-            self.frames.append(self.arena.allocator(), FrameType.init(
-                self.arena.allocator(),
-                bytecode,
-                gas,
-                caller,
-                address,
-                value,
-                calldata,
-                @as(*anyopaque, @ptrCast(self)),
-                self.hardfork,
-                false, // Top-level transaction is never static
-            ) catch {
-                return makeFailure(self.arena.allocator(), 0);
-            }) catch {
+            // The outer transaction is never static.
+            self.pushFrame(bytecode, true, gas, caller, address, value, calldata, false) catch {
                 return makeFailure(self.arena.allocator(), 0);
             };
             defer _ = self.frames.pop();
@@ -1143,7 +1170,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 return makeFailure(self.arena.allocator(), gas);
             }
 
-            const saved = self.checkpoint() catch return makeFailure(self.arena.allocator(), gas);
+            const saved = self.checkpoint();
 
             const execution_caller: primitives.Address = switch (call_type) {
                 .Call, .StaticCall => frame_caller,
@@ -1276,22 +1303,9 @@ pub fn Evm(comptime config: EvmConfig) type {
 
             // Safely cast gas to i64 - if it exceeds i64::MAX, cap it (shouldn't happen in practice)
             const frame_gas = std.math.cast(i64, gas) orelse std.math.maxInt(i64);
-            self.frames.append(self.arena.allocator(), FrameType.init(
-                self.arena.allocator(),
-                code,
-                frame_gas,
-                execution_caller,
-                execution_address,
-                // DELEGATECALL inherits msg.value without transferring funds.
-                if (call_type == .DelegateCall and current_frame != null) current_frame.?.value else value,
-                input,
-                @as(*anyopaque, @ptrCast(self)),
-                self.hardfork,
-                is_static,
-            ) catch {
-                self.revertTo(saved);
-                return makeFailure(self.arena.allocator(), 0);
-            }) catch {
+            // DELEGATECALL inherits msg.value without transferring funds.
+            const frame_value = if (call_type == .DelegateCall and current_frame != null) current_frame.?.value else value;
+            self.pushFrame(code, true, frame_gas, execution_caller, execution_address, frame_value, input, is_static) catch {
                 self.revertTo(saved);
                 return makeFailure(self.arena.allocator(), 0);
             };
@@ -1492,25 +1506,12 @@ pub fn Evm(comptime config: EvmConfig) type {
             }
 
             // The caller's nonce and the warm address outlive a failed creation.
-            const saved = try self.checkpoint();
+            const saved = self.checkpoint();
             errdefer self.revertTo(saved);
 
-            // Start a fresh storage namespace. Iterate the checkpoint and
-            // remove from the live map so no active iterator is invalidated.
+            // The new contract starts with empty storage.
             if (self.host == null and self.storage.storage_injector == null) {
-                if (self.storage.loader != null) try self.storage.fresh.put(new_address.bytes, {});
-                var slots = saved.storage.keyIterator();
-                while (slots.next()) |key| {
-                    if (std.mem.eql(u8, &key.address, &new_address.bytes)) {
-                        _ = self.storage.storage.remove(key.*);
-                    }
-                }
-                var originals = saved.original_storage.keyIterator();
-                while (originals.next()) |key| {
-                    if (std.mem.eql(u8, &key.address, &new_address.bytes)) {
-                        _ = self.storage.original_storage.remove(key.*);
-                    }
-                }
+                try self.storage.startFresh(new_address.bytes);
             }
 
             // EIP-161 increments the new contract nonce before its constructor runs.
@@ -1537,18 +1538,8 @@ pub fn Evm(comptime config: EvmConfig) type {
             }
 
             // Execute initialization code
-            try self.frames.append(self.arena.allocator(), try FrameType.init(
-                self.arena.allocator(),
-                init_code,
-                @intCast(child_gas),
-                caller,
-                new_address,
-                value,
-                &[_]u8{}, // no calldata for CREATE
-                @as(*anyopaque, @ptrCast(self)),
-                self.hardfork,
-                false, // CREATE/CREATE2 are never static (can't create contracts in static context)
-            ));
+            // A static context cannot create contracts, so this frame is never static.
+            try self.pushFrame(init_code, false, @intCast(child_gas), caller, new_address, value, &.{}, false);
             defer _ = self.frames.pop();
 
             // Execute frame
@@ -1574,7 +1565,8 @@ pub fn Evm(comptime config: EvmConfig) type {
                     .address = primitives.ZERO_ADDRESS,
                     .success = false,
                     .gas_left = gas_left,
-                    .output = frame.output,
+                    // The next frame at this depth reuses the output's memory.
+                    .output = try self.arena.allocator().dupe(u8, frame.output),
                 };
             }
 

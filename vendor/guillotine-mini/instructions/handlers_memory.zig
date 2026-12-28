@@ -131,20 +131,10 @@ pub fn Handlers(FrameType: type) type {
                 frame.memory_size = required_size_u32;
             }
 
-            // Copy via temporary buffer to handle overlapping regions
-            const tmp = try frame.allocator.alloc(u8, len_u32);
-            // No defer free needed with arena allocator
-
-            var i: u32 = 0;
-            while (i < len_u32) : (i += 1) {
-                const s = try add_u32(src_u32, i);
-                tmp[i] = frame.readMemory(s);
-            }
-            i = 0;
-            while (i < len_u32) : (i += 1) {
-                const d = try add_u32(dest_u32, i);
-                try frame.writeMemory(d, tmp[i]);
-            }
+            // Back the whole range first, then move. The ranges can overlap.
+            const end = try add_u32(@max(dest_u32, src_u32), len_u32);
+            const memory = try frame.memorySlice(0, end);
+            @memmove(memory[dest_u32..][0..len_u32], memory[src_u32..][0..len_u32]);
 
             frame.pc += 1;
         }

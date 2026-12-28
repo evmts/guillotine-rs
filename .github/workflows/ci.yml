@@ -71,6 +71,34 @@ jobs:
         run: BENCH_ITERS=200 cargo bench --locked --bench evm_bench
       - run: cargo bench --locked --bench transaction
 
+  state-tests:
+    name: Published state tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RELEASE: https://github.com/ethereum/execution-spec-tests/releases/download/v5.4.0/fixtures_develop.tar.gz
+      SHA256: 3e2b02d49fe903eda4fd8caca5cbf0d139c470e97e1de9a85299b1b034f97099
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - name: Download execution-spec-tests v5.4.0
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/fixtures.tar.gz" "$RELEASE"
+          echo "$SHA256  $RUNNER_TEMP/fixtures.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/fixtures.tar.gz" -C "$RUNNER_TEMP" fixtures/state_tests
+      - name: Compare every state test with REVM and its post-state
+        run: >-
+          STATE_FIXTURES="$RUNNER_TEMP/fixtures/state_tests"
+          cargo test --release --locked --test state_fixtures -- --nocapture
+
   formal:
     name: Formal Verification (Lean 4)
     runs-on: ubuntu-24.04
@@ -89,7 +117,7 @@ jobs:
           ! grep -rnwE 'sorry|axiom' formal/GuillotineRsFormal.lean
 
   documentation:
-    needs: [verify, formal]
+    needs: [verify, state-tests, formal]
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     permissions:
       contents: read

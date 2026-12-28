@@ -194,19 +194,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
 
             // Create frame WITHOUT defer (critical!)
             log.debug("callOrContinue: Creating frame with address={any}", .{address.bytes});
-            const FrameType = @TypeOf(self.evm.frames.items[0]);
-            try self.evm.frames.append(self.evm.arena.allocator(), try FrameType.init(
-                self.evm.arena.allocator(),
-                bytecode,
-                gas,
-                caller,
-                address,
-                value,
-                calldata,
-                @as(*anyopaque, @ptrCast(self.evm)),
-                self.evm.hardfork,
-                false, // Top-level is never static
-            ));
+            try self.evm.pushFrame(bytecode, true, gas, caller, address, value, calldata, false);
 
             // Execute (may yield)
             return try self.executeUntilYieldOrComplete();

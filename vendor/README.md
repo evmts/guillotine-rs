@@ -51,7 +51,8 @@
   `primitives/precompiles/root.zig` and warm the same addresses, hash stored
   code for EXTCODEHASH, charge the full gas request before EIP-150, look up recent block hashes through
   `evm_set_block_hash_loader`, restore failed nested frames through
-  one checkpoint, retain the final async frame through result extraction,
+  one checkpoint of journal positions, reuse one scratch arena per call depth,
+  keep frame memory in a flat buffer, retain the final async frame through result extraction,
   preserve the caller's value under `DELEGATECALL`, and load
   creation targets before checking their nonce, code and balance. Both creation
   paths share the same address encoder. The handlers use saturating memory-range /

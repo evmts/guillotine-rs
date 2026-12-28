@@ -48,7 +48,7 @@ pub fn Frame(comptime config: EvmConfig) type {
         const SystemHandlers = handlers_system.Handlers(Self);
 
         stack: std.ArrayList(u256),
-        memory: std.AutoHashMap(u32, u8),
+        memory: std.ArrayList(u8),
         memory_size: u32,
         pc: u32,
         gas_remaining: i64,
@@ -82,11 +82,8 @@ pub fn Frame(comptime config: EvmConfig) type {
             is_static: bool,
         ) !Self {
             var stack: std.ArrayList(u256) = .empty;
-            try stack.ensureTotalCapacity(allocator, 1024);
+            try stack.ensureTotalCapacity(allocator, 64);
             errdefer stack.deinit(allocator);
-
-            var memory_map = std.AutoHashMap(u32, u8).init(allocator);
-            errdefer memory_map.deinit();
 
             // Analyze bytecode to identify valid jump destinations
             var bytecode = try Bytecode.init(allocator, bytecode_raw);
@@ -94,7 +91,7 @@ pub fn Frame(comptime config: EvmConfig) type {
 
             return Self{
                 .stack = stack,
-                .memory = memory_map,
+                .memory = .empty,
                 .memory_size = 0,
                 .pc = 0,
                 .gas_remaining = gas,
@@ -121,7 +118,7 @@ pub fn Frame(comptime config: EvmConfig) type {
             // Note: When using arena allocator from Evm, this becomes a no-op
             // The arena will clean up all memory at once when Evm is destroyed
             self.stack.deinit(self.allocator);
-            self.memory.deinit();
+            self.memory.deinit(self.allocator);
             self.bytecode.deinit();
             // No need to free output or return_data when using arena
         }
@@ -170,7 +167,22 @@ pub fn Frame(comptime config: EvmConfig) type {
 
         /// Read byte from memory
         pub fn readMemory(self: *Self, offset: u32) u8 {
-            return self.memory.get(offset) orelse 0;
+            return if (offset < self.memory.items.len) self.memory.items[offset] else 0;
+        }
+
+        /// Borrow `len` bytes that the caller has already paid to expand. The
+        /// slice stays valid until this frame next writes or borrows memory.
+        pub fn memorySlice(self: *Self, start: u32, len: u32) EvmError![]u8 {
+            const end = try add_u32(start, len);
+            try self.backMemory(end);
+            return self.memory.items[start..end];
+        }
+
+        /// Reads past the backed prefix are zero, so back only what is used.
+        fn backMemory(self: *Self, end: u32) EvmError!void {
+            const backed = self.memory.items.len;
+            if (end <= backed) return;
+            try self.memory.appendNTimes(self.allocator, 0, @max(wordAlignedSize(end), self.memory_size) - backed);
         }
 
         /// Safe add helper for u32 indices
@@ -180,9 +192,10 @@ pub fn Frame(comptime config: EvmConfig) type {
 
         /// Write byte to memory
         pub fn writeMemory(self: *Self, offset: u32, value: u8) EvmError!void {
-            try self.memory.put(offset, value);
             // EVM memory expands to word-aligned (32-byte) boundaries
             const end_offset: u64 = @as(u64, offset) + 1;
+            try self.backMemory(try add_u32(offset, 1));
+            self.memory.items[offset] = value;
             const word_aligned_size = wordAlignedSize(end_offset);
             if (word_aligned_size > self.memory_size) self.memory_size = word_aligned_size;
         }

@@ -154,7 +154,6 @@ export fn evm_create(hardfork_name: [*]const u8, hardfork_len: usize, log_level:
 export fn evm_reset(handle: ?*EvmHandle) void {
     const h = handle orelse return;
     const ctx: *ExecutionContext = @ptrCast(@alignCast(h));
-    const hardfork = ctx.evm.hardfork;
     ctx.result = null;
     if (ctx.access_list_addresses.len > 0) {
         allocator.free(ctx.access_list_addresses);
@@ -168,8 +167,7 @@ export fn evm_reset(handle: ?*EvmHandle) void {
         allocator.free(hashes);
         ctx.blob_versioned_hashes = null;
     }
-    ctx.evm.deinit();
-    Evm.init(ctx.evm, allocator, null, hardfork, null, null);
+    ctx.evm.reset();
 }
 
 /// Destroy an EVM instance

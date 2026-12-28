@@ -42,13 +42,11 @@ pub fn Handlers(FrameType: type) type {
             start: u32 = 0,
             len: u32 = 0,
 
+            /// The callee borrows this range. The caller is suspended until it
+            /// returns, so nothing can write or move the memory meanwhile.
             fn read(self: MemoryRange, frame: *FrameType) FrameType.EvmError![]const u8 {
                 if (self.len == 0) return &.{};
-                const data = try frame.allocator.alloc(u8, self.len);
-                for (data, 0..) |*byte, i| {
-                    byte.* = frame.readMemory(@intCast(self.start + i));
-                }
-                return data;
+                return frame.memorySlice(self.start, self.len);
             }
 
             fn write(self: MemoryRange, frame: *FrameType, data: []const u8) FrameType.EvmError!void {
@@ -618,7 +616,7 @@ pub fn Handlers(FrameType: type) type {
                     // Mark as warm and charge cold access cost
                     // We must mark it warm BEFORE charging to match Python's behavior
                     // (Python: evm.accessed_addresses.add(beneficiary) then gas_cost += GAS_COLD_ACCOUNT_ACCESS)
-                    _ = try evm_ptr.access_list_manager.warm_addresses.getOrPut(beneficiary);
+                    _ = try evm_ptr.access_list_manager.accessAddress(beneficiary);
                     gas_cost += GasConstants.ColdAccountAccessCost; // +2600
                 }
                 // If already warm: no additional cost (unlike CALL which charges 100 for warm access)
@@ -693,7 +691,7 @@ pub fn Handlers(FrameType: type) type {
 
                 if (was_created_this_tx) {
                     // Mark for deletion - actual deletion at end of transaction
-                    try evm_ptr.selfdestructed_accounts.put(frame.address, {});
+                    try evm_ptr.selfdestructed_accounts.put(evm_ptr.arena.allocator(), frame.address, {});
 
                     // EIP-6780: Set originator balance to 0 UNCONDITIONALLY when created in same tx
                     // This matches Python reference: set_account_balance(state, originator, U256(0))
@@ -704,7 +702,7 @@ pub fn Handlers(FrameType: type) type {
                 // If not created in same tx: balance transferred but code/storage/nonce persist
             } else {
                 // Pre-Cancun behavior: Always mark for deletion
-                try evm_ptr.selfdestructed_accounts.put(frame.address, {});
+                try evm_ptr.selfdestructed_accounts.put(evm_ptr.arena.allocator(), frame.address, {});
             }
 
             // Apply refund to EVM's gas_refund counter
