@@ -38,39 +38,30 @@ pub fn Handlers(FrameType: type) type {
             return (bytes + 31) / 32;
         }
 
-        inline fn wordAlignedSize(bytes: u64) u32 {
-            const words = wordCount(bytes);
-            return @intCast(words * 32);
-        }
-
-        inline fn memoryRangeEnd(offset: u256, length: u256) u64 {
-            if (length == 0) return 0;
-            const off = std.math.cast(u64, offset) orelse return std.math.maxInt(u64);
-            const len = std.math.cast(u64, length) orelse return std.math.maxInt(u64);
-            return off +| len;
-        }
-
-        inline fn add_u32(a: u32, b: u32) FrameType.EvmError!u32 {
-            return std.math.add(u32, a, b) catch return error.OutOfBounds;
-        }
-
-        const InitRange = struct {
+        const MemoryRange = struct {
             start: u32 = 0,
             len: u32 = 0,
 
-            fn read(self: InitRange, frame: *FrameType) FrameType.EvmError![]const u8 {
+            fn read(self: MemoryRange, frame: *FrameType) FrameType.EvmError![]const u8 {
                 if (self.len == 0) return &.{};
-                const code = try frame.allocator.alloc(u8, self.len);
-                for (code, 0..) |*byte, i| {
+                const data = try frame.allocator.alloc(u8, self.len);
+                for (data, 0..) |*byte, i| {
                     byte.* = frame.readMemory(@intCast(self.start + i));
                 }
-                return code;
+                return data;
+            }
+
+            fn write(self: MemoryRange, frame: *FrameType, data: []const u8) FrameType.EvmError!void {
+                // A short result leaves the rest of the caller's memory untouched.
+                for (data[0..@min(self.len, data.len)], 0..) |byte, i| {
+                    try frame.writeMemory(@intCast(self.start + i), byte);
+                }
             }
         };
 
         // REVM validates the length and pays EIP-3860 before using a nonempty
         // offset. Both operations expand memory before CREATE2 reads its salt.
-        fn initRange(frame: *FrameType, offset: u256, length: u256) FrameType.EvmError!InitRange {
+        fn initRange(frame: *FrameType, offset: u256, length: u256) FrameType.EvmError!MemoryRange {
             const len = std.math.cast(usize, length) orelse return error.InvalidOperandOutOfGas;
             if (len == 0) return .{};
             if (frame.hardfork.isAtLeast(.SHANGHAI)) {
@@ -78,6 +69,11 @@ pub fn Handlers(FrameType: type) type {
                 try frame.consumeGas(frame.initCodeGasCost(@intCast(len)));
             }
 
+            return expandRange(frame, offset, len);
+        }
+
+        fn expandRange(frame: *FrameType, offset: u256, len: usize) FrameType.EvmError!MemoryRange {
+            if (len == 0) return .{};
             const start = std.math.cast(usize, offset) orelse return error.InvalidOperandOutOfGas;
             const end = @as(u64, start) +| len;
             try frame.consumeMemoryGas(frame.memoryExpansionCost(end));
@@ -85,6 +81,13 @@ pub fn Handlers(FrameType: type) type {
             const aligned = std.math.cast(u32, (@as(u64, end32) + 31) / 32 * 32) orelse return error.MemoryOutOfGas;
             frame.memory_size = @max(frame.memory_size, aligned);
             return .{ .start = @intCast(start), .len = @intCast(len) };
+        }
+
+        // REVM expands the input before validating the output. Updating
+        // memory_size between the two charges bills overlapping words once.
+        fn callRange(frame: *FrameType, offset: u256, length: u256) FrameType.EvmError!MemoryRange {
+            const len = std.math.cast(usize, length) orelse return error.InvalidOperandOutOfGas;
+            return expandRange(frame, offset, len);
         }
 
         /// CREATE opcode (0xf0) - Create a new contract
@@ -161,6 +164,9 @@ pub fn Handlers(FrameType: type) type {
             // EIP-214: CALL with non-zero value cannot be executed in static call context
             if (frame.is_static and value_arg > 0) return error.StaticCallViolation;
 
+            const input = try callRange(frame, in_offset, in_length);
+            const output = try callRange(frame, out_offset, out_length);
+
             // Convert address
             var addr_bytes: [20]u8 = undefined;
             var i: usize = 0;
@@ -183,18 +189,6 @@ pub fn Handlers(FrameType: type) type {
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+
             const access_cost = try evm.accessAddress(call_address);
             gas_cost += access_cost;
-
-            // Calculate memory expansion cost for BOTH input and output regions together
-            // Per Python reference (gas.py:179-192), calculate_gas_extend_memory processes
-            // all memory extensions together, updating current_size between iterations
-            // This ensures we only charge for the INCREMENTAL expansion, not double-charge
-            const in_end = memoryRangeEnd(in_offset, in_length);
-            const out_end = memoryRangeEnd(out_offset, out_length);
-            const max_end = @max(in_end, out_end);
-            if (max_end > 0) {
-                const mem_cost = frame.memoryExpansionCost(max_end);
-                try frame.consumeMemoryGas(mem_cost);
-            }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
             // Python: gas = min(gas, max_message_call_gas(gas_left_after_expansion - extra_gas))
@@ -225,32 +219,8 @@ pub fn Handlers(FrameType: type) type {
             // where message_call_gas.cost = gas + extra_gas
             const total_cost = gas_cost +| available_gas_without_stipend;
             try frame.consumeGas(total_cost);
-            if (max_end > 0) {
-                const aligned_size = wordAlignedSize(max_end);
-                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
-            }
 
-            // Read input data from memory
-            var input_data: []const u8 = &.{};
-            if (in_length > 0 and in_length <= std.math.maxInt(u32)) {
-                const in_off = std.math.cast(u32, in_offset) orelse return error.OutOfBounds;
-                const in_len = std.math.cast(u32, in_length) orelse return error.OutOfBounds;
-
-                // Check if in_off + in_len would overflow
-                const end_offset = in_off +% in_len;
-                if (end_offset >= in_off) {
-                    const data = try frame.allocator.alloc(u8, in_len);
-                    var j: u32 = 0;
-                    while (j < in_len) : (j += 1) {
-                        const addr = try add_u32(in_off, j);
-                        data[j] = frame.readMemory(addr);
-                    }
-                    input_data = data;
-                }
-                // else: overflow occurred, use empty input data
-            }
-            // Note: No defer free needed - arena allocator will clean up
-
+            const input_data = try input.read(frame);
             // Perform the inner call (regular CALL)
             const params = CallParams{ .call = .{
                 .caller = frame.address,
@@ -261,20 +231,7 @@ pub fn Handlers(FrameType: type) type {
             } };
             const result = evm.inner_call(params);
 
-            // Write output to memory
-            // Note: Memory expansion cost was already charged upfront
-            if (out_length > 0 and result.output.len > 0) {
-                const out_off = std.math.cast(u32, out_offset) orelse return error.OutOfBounds;
-                const out_len_u32 = std.math.cast(u32, out_length) orelse return error.OutOfBounds;
-                const result_len_u32 = std.math.cast(u32, result.output.len) orelse return error.OutOfBounds;
-                const copy_len = @min(out_len_u32, result_len_u32);
-
-                var k: u32 = 0;
-                while (k < copy_len) : (k += 1) {
-                    const addr = try add_u32(out_off, k);
-                    try frame.writeMemory(addr, result.output[k]);
-                }
-            }
+            try output.write(frame, result.output);
 
             // Store return data
             frame.return_data = result.output;
@@ -305,6 +262,9 @@ pub fn Handlers(FrameType: type) type {
             const out_offset = try frame.popStack();
             const out_length = try frame.popStack();
 
+            const input = try callRange(frame, in_offset, in_length);
+            const output = try callRange(frame, out_offset, out_length);
+
             // Convert address
             var addr_bytes: [20]u8 = undefined;
             var i: usize = 0;
@@ -324,15 +284,6 @@ pub fn Handlers(FrameType: type) type {
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+
             const access_cost = try evm.accessAddress(call_address);
             gas_cost += access_cost;
-
-            // Calculate memory expansion cost for BOTH input and output regions together
-            const in_end = memoryRangeEnd(in_offset, in_length);
-            const out_end = memoryRangeEnd(out_offset, out_length);
-            const max_end = @max(in_end, out_end);
-            if (max_end > 0) {
-                const mem_cost = frame.memoryExpansionCost(max_end);
-                try frame.consumeMemoryGas(mem_cost);
-            }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
             const gas_limit = if (gas > std.math.maxInt(u64)) std.math.maxInt(u64) else @as(u64, @intCast(gas));
@@ -360,32 +311,8 @@ pub fn Handlers(FrameType: type) type {
             // where message_call_gas.cost = gas + extra_gas
             const total_cost = gas_cost +| available_gas_without_stipend;
             try frame.consumeGas(total_cost);
-            if (max_end > 0) {
-                const aligned_size = wordAlignedSize(max_end);
-                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
-            }
 
-            // Read input data from memory
-            var input_data: []const u8 = &.{};
-            if (in_length > 0 and in_length <= std.math.maxInt(u32)) {
-                const in_off = std.math.cast(u32, in_offset) orelse return error.OutOfBounds;
-                const in_len = std.math.cast(u32, in_length) orelse return error.OutOfBounds;
-
-                // Check if in_off + in_len would overflow
-                const end_offset = in_off +% in_len;
-                if (end_offset >= in_off) {
-                    const data = try frame.allocator.alloc(u8, in_len);
-                    var j: u32 = 0;
-                    while (j < in_len) : (j += 1) {
-                        const addr = try add_u32(in_off, j);
-                        data[j] = frame.readMemory(addr);
-                    }
-                    input_data = data;
-                }
-                // else: overflow occurred, use empty input data
-            }
-            // Note: No defer free needed - arena allocator will clean up
-
+            const input_data = try input.read(frame);
             // Perform the inner call (CALLCODE)
             const params = CallParams{ .callcode = .{
                 .caller = frame.address,
@@ -396,19 +323,7 @@ pub fn Handlers(FrameType: type) type {
             } };
             const result = evm.inner_call(params);
 
-            // Write output to memory
-            if (out_length > 0 and result.output.len > 0) {
-                const out_off = std.math.cast(u32, out_offset) orelse return error.OutOfBounds;
-                const out_len_u32 = std.math.cast(u32, out_length) orelse return error.OutOfBounds;
-                const result_len_u32 = std.math.cast(u32, result.output.len) orelse return error.OutOfBounds;
-                const copy_len = @min(out_len_u32, result_len_u32);
-
-                var k: u32 = 0;
-                while (k < copy_len) : (k += 1) {
-                    const addr = try add_u32(out_off, k);
-                    try frame.writeMemory(addr, result.output[k]);
-                }
-            }
+            try output.write(frame, result.output);
 
             // Store return data
             frame.return_data = result.output;
@@ -441,6 +356,9 @@ pub fn Handlers(FrameType: type) type {
             const out_offset = try frame.popStack();
             const out_length = try frame.popStack();
 
+            const input = try callRange(frame, in_offset, in_length);
+            const output = try callRange(frame, out_offset, out_length);
+
             // Convert address
             var addr_bytes: [20]u8 = undefined;
             var i: usize = 0;
@@ -455,15 +373,6 @@ pub fn Handlers(FrameType: type) type {
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+
             const access_cost = try evm.accessAddress(call_address);
             gas_cost += access_cost;
-
-            // Calculate memory expansion cost for BOTH input and output regions together
-            const in_end = memoryRangeEnd(in_offset, in_length);
-            const out_end = memoryRangeEnd(out_offset, out_length);
-            const max_end = @max(in_end, out_end);
-            if (max_end > 0) {
-                const mem_cost = frame.memoryExpansionCost(max_end);
-                try frame.consumeMemoryGas(mem_cost);
-            }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
             const gas_limit = if (gas > std.math.maxInt(u64)) std.math.maxInt(u64) else @as(u64, @intCast(gas));
@@ -485,32 +394,8 @@ pub fn Handlers(FrameType: type) type {
             // where message_call_gas.cost = gas + extra_gas
             const total_cost = gas_cost +| available_gas;
             try frame.consumeGas(total_cost);
-            if (max_end > 0) {
-                const aligned_size = wordAlignedSize(max_end);
-                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
-            }
 
-            // Read input data from memory
-            var input_data: []const u8 = &.{};
-            if (in_length > 0 and in_length <= std.math.maxInt(u32)) {
-                const in_off = std.math.cast(u32, in_offset) orelse return error.OutOfBounds;
-                const in_len = std.math.cast(u32, in_length) orelse return error.OutOfBounds;
-
-                // Check if in_off + in_len would overflow
-                const end_offset = in_off +% in_len;
-                if (end_offset >= in_off) {
-                    const data = try frame.allocator.alloc(u8, in_len);
-                    var j: u32 = 0;
-                    while (j < in_len) : (j += 1) {
-                        const addr = try add_u32(in_off, j);
-                        data[j] = frame.readMemory(addr);
-                    }
-                    input_data = data;
-                }
-                // else: overflow occurred, use empty input data
-            }
-            // Note: No defer free needed - arena allocator will clean up
-
+            const input_data = try input.read(frame);
             // Perform the inner call (DELEGATECALL)
             const params = CallParams{ .delegatecall = .{
                 .caller = frame.caller,
@@ -520,19 +405,7 @@ pub fn Handlers(FrameType: type) type {
             } };
             const result = evm.inner_call(params);
 
-            // Write output to memory
-            if (out_length > 0 and result.output.len > 0) {
-                const out_off = std.math.cast(u32, out_offset) orelse return error.OutOfBounds;
-                const out_len_u32 = std.math.cast(u32, out_length) orelse return error.OutOfBounds;
-                const result_len_u32 = std.math.cast(u32, result.output.len) orelse return error.OutOfBounds;
-                const copy_len = @min(out_len_u32, result_len_u32);
-
-                var k: u32 = 0;
-                while (k < copy_len) : (k += 1) {
-                    const addr = try add_u32(out_off, k);
-                    try frame.writeMemory(addr, result.output[k]);
-                }
-            }
+            try output.write(frame, result.output);
 
             // Store return data
             frame.return_data = result.output;
@@ -565,6 +438,9 @@ pub fn Handlers(FrameType: type) type {
             const out_offset = try frame.popStack();
             const out_length = try frame.popStack();
 
+            const input = try callRange(frame, in_offset, in_length);
+            const output = try callRange(frame, out_offset, out_length);
+
             // Convert address
             var addr_bytes: [20]u8 = undefined;
             var i: usize = 0;
@@ -579,15 +455,6 @@ pub fn Handlers(FrameType: type) type {
             // Returns 0 for pre-Berlin, 100 for warm, 2600 for cold in Berlin+
             const access_cost = try evm.accessAddress(call_address);
             call_gas_cost += access_cost;
-
-            // Calculate memory expansion cost for BOTH input and output regions together
-            const in_end = memoryRangeEnd(in_offset, in_length);
-            const out_end = memoryRangeEnd(out_offset, out_length);
-            const max_end = @max(in_end, out_end);
-            if (max_end > 0) {
-                const mem_cost = frame.memoryExpansionCost(max_end);
-                try frame.consumeMemoryGas(mem_cost);
-            }
 
             // Calculate available gas BEFORE charging (per Python execution-specs)
             const gas_limit = if (gas > std.math.maxInt(u64)) std.math.maxInt(u64) else @as(u64, @intCast(gas));
@@ -609,32 +476,8 @@ pub fn Handlers(FrameType: type) type {
             // where message_call_gas.cost = gas + extra_gas
             const total_cost = call_gas_cost +| available_gas;
             try frame.consumeGas(total_cost);
-            if (max_end > 0) {
-                const aligned_size = wordAlignedSize(max_end);
-                if (aligned_size > frame.memory_size) frame.memory_size = aligned_size;
-            }
 
-            // Read input data from memory
-            var input_data: []const u8 = &.{};
-            if (in_length > 0 and in_length <= std.math.maxInt(u32)) {
-                const in_off = std.math.cast(u32, in_offset) orelse return error.OutOfBounds;
-                const in_len = std.math.cast(u32, in_length) orelse return error.OutOfBounds;
-
-                // Check if in_off + in_len would overflow
-                const end_offset = in_off +% in_len;
-                if (end_offset >= in_off) {
-                    const data = try frame.allocator.alloc(u8, in_len);
-                    var j: u32 = 0;
-                    while (j < in_len) : (j += 1) {
-                        const addr = try add_u32(in_off, j);
-                        data[j] = frame.readMemory(addr);
-                    }
-                    input_data = data;
-                }
-                // else: overflow occurred, use empty input data
-            }
-            // Note: No defer free needed - arena allocator will clean up
-
+            const input_data = try input.read(frame);
             // Perform the inner call (STATICCALL)
             const params = CallParams{ .staticcall = .{
                 .caller = frame.address,
@@ -644,19 +487,7 @@ pub fn Handlers(FrameType: type) type {
             } };
             const result = evm.inner_call(params);
 
-            // Write output to memory
-            if (out_length > 0 and result.output.len > 0) {
-                const out_off = std.math.cast(u32, out_offset) orelse return error.OutOfBounds;
-                const out_len_u32 = std.math.cast(u32, out_length) orelse return error.OutOfBounds;
-                const result_len_u32 = std.math.cast(u32, result.output.len) orelse return error.OutOfBounds;
-                const copy_len = @min(out_len_u32, result_len_u32);
-
-                var k: u32 = 0;
-                while (k < copy_len) : (k += 1) {
-                    const addr = try add_u32(out_off, k);
-                    try frame.writeMemory(addr, result.output[k]);
-                }
-            }
+            try output.write(frame, result.output);
 
             // Store return data
             frame.return_data = result.output;

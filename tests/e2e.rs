@@ -4049,6 +4049,177 @@ mod transaction_accounting {
             }
         }
 
+        mod call_ranges {
+            use super::*;
+            use revm::context::result::OutOfGasError::{Basic, InvalidOperand, Memory};
+
+            const OPS: [u8; 4] = [0xf1, 0xf2, 0xf4, 0xfa];
+            type Range = (U256, U256); // (offset, length)
+            const EMPTY: Range = (U256::ZERO, U256::ZERO);
+            const WIDE: Range = (U256::MAX, U256::ONE);
+            const BYTE: Range = (U256::ZERO, U256::ONE);
+
+            fn program(op: u8, input: Range, output: Range) -> Vec<u8> {
+                let mut code = Vec::new();
+                for arg in [output.1, output.0, input.1, input.0] {
+                    code.push(0x7f);
+                    code.extend_from_slice(&arg.to_be_bytes::<32>());
+                }
+                if matches!(op, 0xf1 | 0xf2) {
+                    code.extend([0x60, 0]); // value
+                }
+                code.extend([0x60, 0x24, 0x60, 0, op]);
+                code
+            }
+
+            #[test]
+            fn input_offset_must_fit_for_one_byte() {
+                for op in OPS {
+                    halt(
+                        &program(op, WIDE, EMPTY),
+                        HaltReason::OutOfGas(InvalidOperand),
+                    );
+                }
+            }
+
+            #[test]
+            fn output_offset_must_fit_even_if_callee_returns_nothing() {
+                for op in OPS {
+                    halt(
+                        &program(op, EMPTY, WIDE),
+                        HaltReason::OutOfGas(InvalidOperand),
+                    );
+                }
+            }
+
+            #[test]
+            fn input_length_must_fit_before_expansion() {
+                for op in OPS {
+                    halt(
+                        &program(op, (U256::ZERO, U256::MAX), BYTE),
+                        HaltReason::OutOfGas(InvalidOperand),
+                    );
+                }
+            }
+
+            #[test]
+            fn output_length_checked_after_valid_input() {
+                for op in OPS {
+                    halt(
+                        &program(op, BYTE, (U256::ZERO, U256::MAX)),
+                        HaltReason::OutOfGas(InvalidOperand),
+                    );
+                }
+            }
+
+            #[test]
+            fn input_expansion_can_mask_an_invalid_output() {
+                for op in OPS {
+                    halt(
+                        &program(op, (U256::from(u64::MAX), U256::ONE), WIDE),
+                        HaltReason::OutOfGas(Memory),
+                    );
+                }
+            }
+
+            #[test]
+            fn input_error_precedes_unaffordable_output() {
+                for op in OPS {
+                    halt(
+                        &program(op, WIDE, (U256::from(u64::MAX), U256::ONE)),
+                        HaltReason::OutOfGas(InvalidOperand),
+                    );
+                }
+            }
+
+            #[test]
+            fn output_check_starts_once_input_gas_is_paid() {
+                for op in OPS {
+                    let pushes = if matches!(op, 0xf1 | 0xf2) { 21 } else { 18 };
+                    let code = program(op, BYTE, WIDE);
+                    exhausted(&code, pushes + 2, Memory);
+                    exhausted(&code, pushes + 3, InvalidOperand);
+                }
+            }
+
+            #[test]
+            fn empty_ranges_ignore_both_offsets() {
+                let ignored = (U256::MAX, U256::ZERO);
+                for op in OPS {
+                    let mut code = program(op, ignored, ignored);
+                    // Return MSIZE to expose even an otherwise affordable expansion.
+                    code.extend([0x59, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3]);
+                    let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                    assert_eq!(got.result.output().unwrap().as_ref(), &[0; 32]);
+                }
+            }
+
+            #[test]
+            fn overlapping_memory_pays_for_the_larger_end_once() {
+                for op in OPS {
+                    let pushes = if matches!(op, 0xf1 | 0xf2) { 21 } else { 18 };
+                    let two = (U256::from(32), U256::ONE);
+                    for (input, output) in [(BYTE, two), (two, BYTE), (two, two)] {
+                        let code = program(op, input, output);
+                        let mut tx = call();
+                        tx.gas_limit = 21_000 + pushes + 6 + 2600;
+                        exhausted(&code, pushes + 6 + 2599, Basic);
+                        assert!(compare(database(&code), tx, SpecId::CANCUN, MINER)
+                            .result
+                            .is_success());
+                    }
+                }
+            }
+
+            #[test]
+            fn overlapping_identity_copy_preserves_unwritten_bytes() {
+                for op in OPS {
+                    for (input, output, expected) in [
+                        (1, 2, [0xaa, 0xaa, 0xcc]),
+                        (2, 1, [0xaa, 0xaa, 0xcc]),
+                        (2, 2, [0xaa, 0xaa, 0xbb]),
+                    ] {
+                        let mut code = vec![
+                            0x60, 0xaa, 0x5f, 0x53, 0x60, 0xbb, 0x60, 1, 0x53, 0x60, 0xcc, 0x60, 2,
+                            0x53,
+                        ];
+                        code.extend([0x60, output, 0x60, 1, 0x60, input, 0x5f]);
+                        if matches!(op, 0xf1 | 0xf2) {
+                            code.push(0x5f);
+                        }
+                        // Identity precompile at 4. Return the first three bytes.
+                        code.extend([0x60, 4, 0x61, 3, 0xe8, op, 0x60, 3, 0x5f, 0xf3]);
+                        let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                        assert_eq!(got.result.output().unwrap().as_ref(), expected);
+                    }
+                }
+            }
+
+            #[test]
+            fn calls_and_constructors_match_revm_on_range_pairs() {
+                let ranges = [
+                    EMPTY,
+                    BYTE,
+                    WIDE,
+                    (U256::MAX, U256::ZERO),
+                    (U256::from(31), U256::from(2)),
+                    (U256::from(u32::MAX), U256::ONE),
+                    (U256::from(u64::MAX), U256::ONE),
+                    (U256::ZERO, U256::MAX),
+                ];
+                for op in OPS {
+                    for input in ranges {
+                        for output in ranges {
+                            let code = program(op, input, output);
+                            compare(database(&code), call(), SpecId::CANCUN, MINER);
+                            let tx = exceptional_creations::deploy(&code, 20_000);
+                            compare(database(&[]), tx, SpecId::CANCUN, MINER);
+                        }
+                    }
+                }
+            }
+        }
+
         mod creation_ranges {
             use super::*;
             use revm::context::result::OutOfGasError::{Basic, InvalidOperand, Memory};

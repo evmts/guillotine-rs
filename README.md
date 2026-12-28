@@ -191,6 +191,12 @@ both the length and the offset must fit the host index type. An invalid
 operand or unaffordable memory expansion halts the call or constructor
 before it can return or revert.
 
+CALL, CALLCODE, DELEGATECALL and STATICCALL check and expand the input
+range before examining the output range. Each empty range ignores its
+offset. Overlapping ranges pay for shared memory only once. The caller
+copies at most the requested output length and leaves any unwritten
+bytes unchanged.
+
 From Shanghai onward, CREATE and CREATE2 halt the executing frame with
 `CreateInitCodeSizeLimit` if the input exceeds 49,152 bytes. Within that
 limit each 32-byte word costs two gas, including a partial word. Empty
@@ -293,7 +299,7 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 153 theorems across 3 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, MCOPY rounding, padded copy charges, output bounds, log costs and ranges, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 171 theorems across 3 modules, including CALL range ordering and copy bounds, creation limits, identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, MCOPY rounding, padded copy charges, output bounds, log costs and ranges, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |

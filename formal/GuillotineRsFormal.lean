@@ -1627,4 +1627,49 @@ theorem init_read_fits (shanghai : Bool) (maxIndex nativeLimit len off budget ex
     have h := (init_paid_range maxIndex nativeLimit len off budget expansion (by omega)).mp ok
     omega
 
+/-- Call ranges are checked in execution order. The output charge is the
+    incremental cost beyond the expanded input, not a second full bill. -/
+def callRangeTag (idx limit il io ol oo gas inputCost outputCost : Nat) : Nat :=
+  let first := outputRangeTag idx limit il io gas inputCost
+  if first ≠ 0 then first
+  else outputRangeTag idx limit ol oo (gas - (if il = 0 then 0 else inputCost)) outputCost
+
+theorem call_input_fault_first (idx limit il io ol oo gas ic oc : Nat)
+    (bad : outputRangeTag idx limit il io gas ic ≠ 0) :
+    callRangeTag idx limit il io ol oo gas ic oc =
+      outputRangeTag idx limit il io gas ic := by
+  simp [callRangeTag, bad]
+
+theorem call_empty_input_free (idx limit io ol oo gas ic oc : Nat) :
+    callRangeTag idx limit 0 io ol oo gas ic oc =
+      outputRangeTag idx limit ol oo gas oc := by
+  simp [callRangeTag, output_range_empty]
+
+theorem call_empty_output_free (idx limit il io oo gas ic oc : Nat) :
+    callRangeTag idx limit il io 0 oo gas ic oc =
+      outputRangeTag idx limit il io gas ic := by
+  simp [callRangeTag, output_range_empty]
+  exact Eq.symm
+
+theorem call_nonempty_ranges (idx limit il io ol oo gas ic oc : Nat)
+    (hi : 0 < il) (ho : 0 < ol) :
+    callRangeTag idx limit il io ol oo gas ic oc = 0 ↔
+      il ≤ idx ∧ io ≤ idx ∧ (io + il + 31) / 32 * 32 ≤ limit ∧
+      ol ≤ idx ∧ oo ≤ idx ∧ (oo + ol + 31) / 32 * 32 ≤ limit ∧ ic + oc ≤ gas := by
+  have input := output_range_nonempty idx limit il io gas ic hi
+  have output := output_range_nonempty idx limit ol oo (gas - ic) oc ho
+  simp only [callRangeTag, Nat.ne_of_gt hi, ite_false]
+  split <;> omega
+
+theorem call_expansion_charged_once (before input output : Nat)
+    (grows : before ≤ input) :
+    (input - before) + (max input output - input) = max input output - before := by
+  omega
+
+theorem call_copy_bounds (idx limit len off gas expansion returned i : Nat)
+    (ok : outputRangeTag idx limit len off gas expansion = 0)
+    (copy : i < min len returned) :
+    i < returned ∧ off + i < limit :=
+  ⟨by omega, output_read_fits idx limit len off gas expansion i ok (by omega)⟩
+
 end GuillotineRsFormal

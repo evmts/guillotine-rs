@@ -1033,4 +1033,98 @@ mod tests {
             assert_halt_budget(&[0x60, 1, 0x5f, 0x5f, 0xf5], 9, MEMORY);
         }
     }
+
+    mod call_range_halts {
+        use super::{assert_deployment_tag, assert_halt_budget, assert_halt_tag};
+
+        const STACK: u8 = 3;
+        const BASIC: u8 = 7;
+        const MEMORY: u8 = 8;
+        const OPERAND: u8 = 11;
+
+        // PUSH0, NOT encodes a full-width operand. Arguments are ordered
+        // output length, output offset, input length, input offset, then
+        // optional value, target and forwarded gas.
+        #[test]
+        fn call_input_offset() {
+            assert_halt_tag(
+                &[0x5f, 0x5f, 0x60, 1, 0x5f, 0x19, 0x5f, 0x5f, 0x5f, 0xf1],
+                OPERAND,
+            );
+        }
+
+        #[test]
+        fn callcode_input_length() {
+            assert_halt_tag(
+                &[0x5f, 0x5f, 0x5f, 0x19, 0x5f, 0x5f, 0x5f, 0x5f, 0xf2],
+                OPERAND,
+            );
+        }
+
+        #[test]
+        fn delegatecall_output_offset() {
+            assert_halt_tag(
+                &[0x60, 1, 0x5f, 0x19, 0x5f, 0x5f, 0x5f, 0x5f, 0xf4],
+                OPERAND,
+            );
+        }
+
+        #[test]
+        fn staticcall_output_length_in_constructor() {
+            assert_deployment_tag(
+                &[0x5f, 0x19, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0xfa],
+                100_000,
+                false,
+                OPERAND,
+            );
+        }
+
+        #[test]
+        fn missing_stack_word_precedes_operand_checks() {
+            assert_halt_tag(&[0x5f, 0x19, 0x5f, 0x5f, 0x5f, 0x5f, 0xfa], STACK);
+        }
+
+        #[test]
+        fn input_memory_exhaustion_masks_bad_output_length() {
+            // 16 gas for pushes and NOT, two left for the first word.
+            assert_halt_budget(
+                &[0x5f, 0x19, 0x5f, 0x60, 1, 0x5f, 0x5f, 0x5f, 0xfa],
+                18,
+                MEMORY,
+            );
+        }
+
+        #[test]
+        fn paid_input_exposes_bad_output_length() {
+            assert_halt_budget(
+                &[0x5f, 0x19, 0x5f, 0x60, 1, 0x5f, 0x5f, 0x5f, 0xfa],
+                19,
+                OPERAND,
+            );
+        }
+
+        #[test]
+        fn empty_input_ignores_wide_offset_before_output_expansion() {
+            assert_halt_budget(
+                &[0x60, 1, 0x5f, 0x5f, 0x5f, 0x19, 0x5f, 0x5f, 0xf4],
+                16,
+                MEMORY,
+            );
+        }
+
+        #[test]
+        fn empty_output_ignores_wide_offset_before_account_charge() {
+            assert_halt_budget(&[0x5f, 0x5f, 0x19, 0x5f, 0x5f, 0x5f, 0x5f, 0xfa], 15, BASIC);
+        }
+
+        #[test]
+        fn adjacent_words_require_incremental_expansion() {
+            // 15 gas for pushes. First word needs three and so does the second.
+            assert_halt_budget(
+                &[0x60, 1, 0x60, 32, 0x60, 1, 0x5f, 0x5f, 0x5f, 0xfa],
+                20,
+                MEMORY,
+            );
+        }
+    }
 }
