@@ -1182,6 +1182,38 @@ theorem sentry_after_prefix (budget spent cost : Nat) (h : spent ≤ budget) :
   · omega
   · split <;> omega
 
+/-- MCOPY after the fork and stack checks. Tag 0 admits expansion
+    or an empty copy. Tags 7 and 11 match the native halt codes. -/
+def mcopyCost (len : Nat) : Nat :=
+  3 + 3 * (len / 32 + if len % 32 = 0 then 0 else 1)
+
+def mcopyTag (maxIndex len src dest budget : Nat) : Nat :=
+  if maxIndex < len then 11
+  else if budget < mcopyCost len then 7
+  else if len = 0 then 0
+  else if maxIndex < src ∨ maxIndex < dest then 11
+  else 0
+
+theorem mcopy_rounded_cost (len : Nat) :
+    mcopyCost len = 3 + 3 * ((len + 31) / 32) := by
+  unfold mcopyCost
+  split <;> omega
+
+theorem mcopy_cost_fits (len : Nat) (fits : len < 2^64) :
+    mcopyCost len < 2^64 := by
+  rw [mcopy_rounded_cost]
+  omega
+
+theorem mcopy_empty (maxIndex src dest budget : Nat) :
+    mcopyTag maxIndex 0 src dest budget = if budget < 3 then 7 else 0 := by
+  simp [mcopyTag, mcopyCost]
+
+theorem mcopy_nonempty (maxIndex len src dest budget : Nat) (nonempty : 0 < len) :
+    mcopyTag maxIndex len src dest budget = 0 ↔
+      len ≤ maxIndex ∧ mcopyCost len ≤ budget ∧ max src dest ≤ maxIndex := by
+  unfold mcopyTag
+  repeat' first | split | omega
+
 /-- RETURNDATACOPY after activation and stack checks. The return buffer
     length fits a machine word. A zero tag admits the memory phase. -/
 def returnCopyTag (maxIndex size src len dest budget cost : Nat) : Nat :=

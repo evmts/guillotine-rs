@@ -27,7 +27,9 @@
   dispatch active outer precompiles before stored code and report their
   gas exhaustion separately, check static gas precedence on rejected
   instructions, separate instruction,
-  memory expansion and SSTORE sentry gas failures, validate RETURNDATACOPY
+  memory expansion and SSTORE sentry gas failures, preserve operand
+  conversion errors for MLOAD, MSTORE, MSTORE8 and MCOPY, order MCOPY
+  charges before nonempty offset checks, validate RETURNDATACOPY
   source ranges before the copy charge and skip destination expansion on
   empty copies, distinguish offset and operand failures, propagate constructor
   faults and classify deployment collisions and code deposit failures, zero-pad

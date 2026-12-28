@@ -13,10 +13,11 @@ fn wordAlignedSize(byte_size: u64) u64 {
     return ((byte_size + 31) / 32) * 32;
 }
 
-/// Helper function to calculate copy gas cost (3 gas per word)
-fn copyGasCost(size_bytes: u32) u64 {
-    const words = (@as(u64, size_bytes) + 31) / 32;
-    return @as(u64, words) * 3;
+/// REVM first converts an operand to a host index. A valid index wider
+/// than the frame address space fails expansion instead of conversion.
+fn fixedOffset(offset: u256) error{ InvalidOperandOutOfGas, MemoryOutOfGas }!u32 {
+    const index = std.math.cast(usize, offset) orelse return error.InvalidOperandOutOfGas;
+    return std.math.cast(u32, index) orelse error.MemoryOutOfGas;
 }
 
 /// Handlers struct - provides memory operation handlers for a Frame type
@@ -28,7 +29,7 @@ pub fn Handlers(FrameType: type) type {
         pub fn mload(frame: *FrameType) FrameType.EvmError!void {
             try frame.consumeGas(GasConstants.GasFastestStep);
             const offset = try frame.popStack();
-            const off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
+            const off = try fixedOffset(offset);
 
             // Charge memory expansion for reading 32 bytes
             const end_bytes: u64 = @as(u64, off) + 32;
@@ -56,7 +57,7 @@ pub fn Handlers(FrameType: type) type {
             const offset = try frame.popStack();
             const value = try frame.popStack();
 
-            const off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
+            const off = try fixedOffset(offset);
 
             // Charge memory expansion for writing 32 bytes
             const end_bytes: u64 = @as(u64, off) + 32;
@@ -79,7 +80,7 @@ pub fn Handlers(FrameType: type) type {
             const offset = try frame.popStack();
             const value = try frame.popStack();
 
-            const off = std.math.cast(u32, offset) orelse return error.OutOfBounds;
+            const off = try fixedOffset(offset);
             const end_bytes: u64 = @as(u64, off) + 1;
             const mem_cost = frame.memoryExpansionCost(end_bytes);
             try frame.consumeMemoryGas(mem_cost);
@@ -106,58 +107,26 @@ pub fn Handlers(FrameType: type) type {
             // Pop order: dest (first), src (second), len (third)
             const dest = try frame.popStack();
             const src = try frame.popStack();
-            const len = try frame.popStack();
+            const len = std.math.cast(usize, try frame.popStack()) orelse return error.InvalidOperandOutOfGas;
 
-            // Calculate memory expansion cost BEFORE bounds checking
-            // Per EIP-5656, if len == 0, no memory expansion occurs regardless of src/dest values
-            // Otherwise, memory must be expanded to accommodate BOTH src+len and dest+len
-
-            const mem_cost = if (len == 0)
-                0 // Zero-length copies don't expand memory
-            else blk: {
-                // Safe conversion: if values don't fit in u64, use maxInt(u64) which will trigger
-                // massive gas cost in memoryExpansionCost
-                const dest_u64 = std.math.cast(u64, dest) orelse std.math.maxInt(u64);
-                const src_u64 = std.math.cast(u64, src) orelse std.math.maxInt(u64);
-                const len_u64 = std.math.cast(u64, len) orelse std.math.maxInt(u64);
-
-                // Calculate end positions for both source and destination
-                const end_dest: u64 = dest_u64 +| len_u64; // saturating add to prevent overflow
-                const end_src: u64 = src_u64 +| len_u64;
-
-                // Memory expansion must cover BOTH ranges - use the maximum
-                const max_end = @max(end_dest, end_src);
-                break :blk frame.memoryExpansionCost(max_end);
-            };
-
-            // For copy cost, we need to handle len > u32::MAX specially
-            // If len doesn't fit in u32, the copy cost will be astronomical
-            const copy_cost: u64 = if (len <= std.math.maxInt(u32))
-                copyGasCost(@intCast(len))
-            else
-                std.math.maxInt(u64); // Huge value that will trigger OutOfGas
-
-            try frame.consumeGas(GasConstants.GasFastestStep +| copy_cost);
-            try frame.consumeMemoryGas(mem_cost);
-
-            // Fast path: zero length - gas charged but no copy needed
+            // Charge the copy before inspecting either offset. Avoid overflow
+            // in ceil(len / 32) even for the largest machine word.
+            const words = @as(u64, len / 32) + @intFromBool(len % 32 != 0);
+            try frame.consumeGas(GasConstants.GasFastestStep + GasConstants.CopyGas * words);
             if (len == 0) {
                 frame.pc += 1;
                 return;
             }
 
-            // Now that gas is charged, do bounds checking for actual memory operations
-            const dest_u32 = std.math.cast(u32, dest) orelse return error.OutOfBounds;
-            const src_u32 = std.math.cast(u32, src) orelse return error.OutOfBounds;
-            const len_u32 = std.math.cast(u32, len) orelse return error.OutOfBounds;
-
-            // Expand memory to cover BOTH source and destination ranges
-            // Per EIP-5656, memory expansion happens before the copy operation
-            const src_end: u64 = @as(u64, src_u32) + @as(u64, len_u32);
-            const dest_end: u64 = @as(u64, dest_u32) + @as(u64, len_u32);
-            const max_memory_end = @max(src_end, dest_end);
-            const required_size = wordAlignedSize(max_memory_end);
-            const required_size_u32 = std.math.cast(u32, required_size) orelse return error.OutOfBounds;
+            // Both offsets must fit before either range can exhaust memory gas.
+            const dest_index = std.math.cast(usize, dest) orelse return error.InvalidOperandOutOfGas;
+            const src_index = std.math.cast(usize, src) orelse return error.InvalidOperandOutOfGas;
+            const max_end = @as(u64, @max(dest_index, src_index)) +| len;
+            try frame.consumeMemoryGas(frame.memoryExpansionCost(max_end));
+            const dest_u32 = std.math.cast(u32, dest_index) orelse return error.MemoryOutOfGas;
+            const src_u32 = std.math.cast(u32, src_index) orelse return error.MemoryOutOfGas;
+            const len_u32 = std.math.cast(u32, len) orelse return error.MemoryOutOfGas;
+            const required_size_u32 = std.math.cast(u32, wordAlignedSize(max_end)) orelse return error.MemoryOutOfGas;
             if (required_size_u32 > frame.memory_size) {
                 frame.memory_size = required_size_u32;
             }

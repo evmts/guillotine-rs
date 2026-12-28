@@ -3307,7 +3307,7 @@ mod transaction_accounting {
         use revm::context::result::{HaltReason, OutOfGasError};
         use revm::handler::validation::validate_initial_tx_gas;
 
-        fn deploy(code: &[u8], budget: u64) -> TxEnv {
+        pub(super) fn deploy(code: &[u8], budget: u64) -> TxEnv {
             let mut tx = call();
             tx.kind = TxKind::Create;
             tx.data = Bytes::copy_from_slice(code);
@@ -3318,7 +3318,7 @@ mod transaction_accounting {
             tx
         }
 
-        fn check(db: InMemoryDB, tx: TxEnv, reason: HaltReason) {
+        pub(super) fn check(db: InMemoryDB, tx: TxEnv, reason: HaltReason) {
             let limit = tx.gas_limit;
             let got = compare(db, tx, SpecId::CANCUN, MINER);
             assert_eq!(
@@ -3543,6 +3543,180 @@ mod transaction_accounting {
             );
             assert!(!got.state.contains_key(&CONTRACT));
             assert_eq!(got.state[&OWNER].info.nonce, 4);
+        }
+
+        mod memory_operands {
+            use super::*;
+            use revm::context::result::OutOfGasError::{Basic, InvalidOperand, Memory};
+
+            // Two pushes cost six gas. The value is unused by MLOAD.
+            fn program(op: u8, offset: U256) -> Vec<u8> {
+                let mut code = vec![0x60, 0xab, 0x7f];
+                code.extend_from_slice(&offset.to_be_bytes::<32>());
+                code.push(op);
+                code
+            }
+
+            #[test]
+            fn wider_than_host_word_is_an_invalid_operand() {
+                for op in 0x51..=0x53 {
+                    for offset in [U256::from(u64::MAX) + U256::from(1), U256::MAX] {
+                        exhausted(&program(op, offset), 500, InvalidOperand);
+                    }
+                }
+            }
+
+            #[test]
+            fn host_offsets_beyond_native_memory_exhaust_expansion_gas() {
+                for op in 0x51..=0x53 {
+                    for offset in [u32::MAX as u64, 1 << 32, u64::MAX] {
+                        exhausted(&program(op, U256::from(offset)), 500, Memory);
+                    }
+                }
+            }
+
+            #[test]
+            fn instruction_cost_precedes_operand_conversion() {
+                for op in 0x51..=0x53 {
+                    let code = program(op, U256::MAX);
+                    exhausted(&code, 8, Basic);
+                    exhausted(&code, 9, InvalidOperand);
+                }
+            }
+
+            #[test]
+            fn constructors_rollback_on_wide_memory_offsets() {
+                for op in 0x51..=0x53 {
+                    for (offset, kind) in [
+                        (U256::from(1u64 << 32), Memory),
+                        (U256::MAX, InvalidOperand),
+                    ] {
+                        let code = program(op, offset);
+                        let tx = exceptional_creations::deploy(&code, 500);
+                        exceptional_creations::check(database(&[]), tx, HaltReason::OutOfGas(kind));
+                    }
+                }
+            }
+
+            #[test]
+            fn expansion_at_word_boundaries_matches_revm() {
+                for op in 0x51..=0x53 {
+                    for offset in [0u64, 1, 31, 32, 33, 704, 705, 736, 737] {
+                        let mut code = program(op, U256::from(offset));
+                        // Return the expanded memory to check writes and MSIZE.
+                        code.extend_from_slice(&[0x59, 0x5f, 0xf3]);
+                        let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                        assert!(got.result.is_success());
+                    }
+                }
+            }
+
+            fn copy(len: U256, src: U256, dest: U256) -> Vec<u8> {
+                let mut code = vec![];
+                for word in [len, src, dest] {
+                    code.push(0x7f);
+                    code.extend_from_slice(&word.to_be_bytes::<32>());
+                }
+                code.push(0x5e);
+                code
+            }
+
+            #[test]
+            fn mload_reads_a_word_across_the_alignment_boundary() {
+                // Store AB CD at offsets 31 and 32, then return MLOAD(1).
+                let code = [
+                    0x61, 0xab, 0xcd, 0x60, 1, 0x52, 0x60, 1, 0x51, 0x5f, 0x52, 0x60, 32, 0x5f,
+                    0xf3,
+                ];
+                let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                let word = U256::from(0xabcdu64).to_be_bytes::<32>();
+                assert_eq!(got.result.output().unwrap().as_ref(), word);
+            }
+
+            #[test]
+            fn mcopy_charges_the_exact_fee_for_a_length_above_u32() {
+                // Invalid destination prevents expansion or allocation. Fund
+                // the sender to cover the three pushes and 2^27 copy words.
+                let code = copy(U256::from(1u64 << 32), U256::ZERO, U256::MAX);
+                let mut db = database(&code);
+                db.insert_account_info(
+                    OWNER,
+                    AccountInfo {
+                        balance: U256::from(5_000_000_000u64),
+                        nonce: 3,
+                        ..Default::default()
+                    },
+                );
+                let fee = 9 + 3 + 3 * (1u64 << 27);
+                for (budget, kind) in [(fee - 1, Basic), (fee, InvalidOperand)] {
+                    let mut tx = call();
+                    tx.gas_limit = 21_000 + budget;
+                    let got = compare(db.clone(), tx, SpecId::CANCUN, MINER);
+                    assert_eq!(
+                        got.result,
+                        ExecutionResult::Halt {
+                            reason: HaltReason::OutOfGas(kind),
+                            gas_used: 21_000 + budget,
+                        }
+                    );
+                }
+            }
+
+            #[test]
+            fn mcopy_rejects_invalid_length_before_charging() {
+                exhausted(&copy(U256::MAX, U256::ZERO, U256::ZERO), 9, InvalidOperand);
+            }
+
+            #[test]
+            fn mcopy_charges_nonempty_copy_before_checking_offsets() {
+                for (src, dest) in [(U256::MAX, U256::ZERO), (U256::ZERO, U256::MAX)] {
+                    let code = copy(U256::from(1), src, dest);
+                    exhausted(&code, 14, Basic);
+                    exhausted(&code, 15, InvalidOperand);
+                }
+            }
+
+            #[test]
+            fn mcopy_empty_range_ignores_unrepresentable_offsets() {
+                let mut code = copy(U256::ZERO, U256::MAX, U256::MAX);
+                exhausted(&code, 11, Basic);
+                code.extend_from_slice(&[0x59, 0x5f, 0xf3]);
+                let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                assert_eq!(got.result.output().unwrap().len(), 0);
+                assert!(got.result.is_success());
+            }
+
+            #[test]
+            fn mcopy_checks_both_indices_before_expansion() {
+                let wide = U256::from(1u64 << 32);
+                for (src, dest) in [(wide, U256::MAX), (U256::MAX, wide)] {
+                    exhausted(&copy(U256::from(1), src, dest), 500, InvalidOperand);
+                }
+                exhausted(&copy(U256::from(1), wide, wide), 500, Memory);
+            }
+
+            #[test]
+            fn mcopy_boundaries_match_revm() {
+                let words = [
+                    U256::ZERO,
+                    U256::from(1),
+                    U256::from(33),
+                    U256::from(1u64 << 32),
+                    U256::from(u64::MAX),
+                    U256::MAX,
+                ];
+                for length in words {
+                    for src in words {
+                        for dest in words {
+                            // Seed two bytes so an overlapping copy differs from zero fill.
+                            let mut code = vec![0x61, 0xab, 0xcd, 0x5f, 0x52];
+                            code.extend(copy(length, src, dest));
+                            code.extend_from_slice(&[0x59, 0x5f, 0xf3]);
+                            compare(database(&code), call(), SpecId::CANCUN, MINER);
+                        }
+                    }
+                }
+            }
         }
 
         mod returndata_copy {
