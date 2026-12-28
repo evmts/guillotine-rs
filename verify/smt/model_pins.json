@@ -1,7 +1,7 @@
 {
   "src/native_keccak.rs": "ca33aa06e2c3506e86ca55059f305c2e6208aee0d0d2bb6e60ced2ad1d1c2c34",
-  "src/guillotine_mini/evm.rs": "6be322cef41a2666f1a4990184cbe6f067cd7879464d04f50c0287361ce69778",
-  "src/guillotine_mini/ffi.rs": "42714c343972f4557103c1aa3da5e1453c458774a9356fb9472b1ec3e546d8e1",
+  "src/guillotine_mini/evm.rs": "cc4e4b25c41ffe83298792c110a0db52ad0cc2346dd8887a6f2a95c496d3e4dc",
+  "src/guillotine_mini/ffi.rs": "41966a6df35afd733f8137b1698dd6e91488a3cb8e7d1cfa5203b0344d39cdc7",
   "src/guillotine_mini/types.rs": "ad90e0aadfc886c572176378b3d0f894227490741065112108cf3cc7938f873a",
   "verify/smt/proofs/batch.smt2": "779c36a717aeb7a57e893e7fb6e44d695339a491f44e581b6718888aa682c310",
   "verify/smt/proofs/gas.smt2": "b548a38b46c2ecebeac4657cdb32763a924eabf659947cf540528532b5a64360",

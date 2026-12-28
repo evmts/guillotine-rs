@@ -118,6 +118,21 @@ Failing those checks returns `CreateContractStartingWithEF`,
 an unpaid deposit leaves the new account with empty code.
 See the [deployment tests](tests/e2e.rs).
 
+### Thread stack size
+
+A transaction can nest 1,025 frames, which takes up to about 5 MiB of native stack.
+The adapter runs in place when the thread has 7 MiB free. On a smaller stack, such as
+the 2 MiB default of a Rust or Tokio thread, it maps a temporary stack for each
+transaction. That took about 17 µs on Linux x86_64, where a call that only runs `STOP`
+took 2 µs in place. Give worker threads 8 MiB to avoid it:
+
+```rust
+std::thread::Builder::new()
+    .stack_size(8 << 20)
+    .spawn(|| { /* run transactions */ })
+    .unwrap();
+```
+
 ### Transaction fees and sender nonces
 
 Use `evm.transact_with_accounting(tx)` with a `TxEnv` context for legacy,

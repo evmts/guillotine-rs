@@ -209,12 +209,28 @@ pub fn Evm(comptime config: EvmConfig) type {
         pub fn deinit(self: *Self) void {
             self.arena.deinit();
             for (self.frame_arenas.items) |*arena| arena.deinit();
-            self.frame_arenas.deinit(self.allocator);
-            self.frames.deinit(self.allocator);
+            self.release(std.heap.ArenaAllocator, self.frame_arenas);
+            self.release(FrameType, self.frames);
         }
 
         /// The outer frame at depth 0 and nested frames down to the depth limit.
         const max_frames: usize = @as(usize, config.max_call_depth) + 1;
+        /// Reserve room for every depth, so the list never moves while frames
+        /// point into it. `alloc` would fill the whole block in safe builds, which
+        /// costs far more than a small transaction.
+        fn reserve(self: *const Self, comptime T: type, list: *std.ArrayList(T)) !void {
+            if (list.capacity >= max_frames) return;
+            const block = self.allocator.rawAlloc(@sizeOf(T) * max_frames, .of(T), @returnAddress()) orelse return error.OutOfMemory;
+            const slots: [*]T = @ptrCast(@alignCast(block));
+            list.* = .initBuffer(slots[0..max_frames]);
+        }
+
+        fn release(self: *const Self, comptime T: type, list: std.ArrayList(T)) void {
+            if (list.capacity == 0) return;
+            const block: [*]u8 = @ptrCast(list.items.ptr);
+            self.allocator.rawFree(block[0 .. @sizeOf(T) * list.capacity], .of(T), @returnAddress());
+        }
+
         /// Memory that an idle handle keeps for its next transaction.
         const retained_state: usize = 256 * 1024;
         const retained_frame: usize = 32 * 1024;
@@ -244,14 +260,14 @@ pub fn Evm(comptime config: EvmConfig) type {
         pub fn pushFrame(self: *Self, code: []const u8, stored: bool, gas: i64, caller: primitives.Address, address: primitives.Address, value: u256, calldata: []const u8, is_static: bool) !void {
             const depth = self.frames.items.len;
             if (depth == self.frame_arenas.items.len) {
-                try self.frame_arenas.append(self.allocator, std.heap.ArenaAllocator.init(self.allocator));
+                self.frame_arenas.appendAssumeCapacity(.init(self.allocator));
             }
             const arena = &self.frame_arenas.items[depth];
             _ = arena.reset(.{ .retain_with_limit = retained_frame });
             const scratch = arena.allocator();
             var frame = try FrameType.init(scratch, &.{}, gas, caller, address, value, calldata, @ptrCast(self), self.hardfork, is_static);
             frame.bytecode = if (stored and self.host == null) try self.analyze(code) else try Bytecode.init(scratch, code);
-            try self.frames.append(self.allocator, frame);
+            self.frames.appendAssumeCapacity(frame);
         }
 
         fn analyze(self: *Self, code: []const u8) !Bytecode {
@@ -279,11 +295,9 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.storage.beginTransaction();
             self.gas_refund = 0;
             self.access_list_manager = AccessListManager.init(arena_allocator);
-            // The configured call-depth bound is known before execution, so
-            // neither list moves while frames point into it.
             self.frames.clearRetainingCapacity();
-            try self.frames.ensureTotalCapacityPrecise(self.allocator, max_frames);
-            try self.frame_arenas.ensureTotalCapacityPrecise(self.allocator, max_frames);
+            try self.reserve(FrameType, &self.frames);
+            try self.reserve(std.heap.ArenaAllocator, &self.frame_arenas);
             self.logs = .empty;
             self.created_accounts = std.AutoHashMap(primitives.Address, void).init(arena_allocator);
             self.selfdestructed_accounts = .empty;

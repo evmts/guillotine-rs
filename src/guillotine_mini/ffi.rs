@@ -138,7 +138,7 @@ extern "C" {
 
     /// Execute the transaction
     ///
-    /// Nested calls recurse on the caller's stack. Reserve at least 16 MiB
+    /// Nested calls recurse on the caller's stack. Reserve at least 7 MiB
     /// for code that can nest to the protocol limit of 1,025 frames.
     ///
     /// # Returns

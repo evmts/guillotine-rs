@@ -100,11 +100,14 @@ fn initial_code<DB: Database>(
     }
 }
 
-/// Stack reserved for one transaction. Every nested call and creation recurses
-/// natively, and a chain of 1,025 frames outgrows the 2 MiB of a default Rust
-/// thread. When the caller has less than this left, execution moves to a
-/// temporary mapping on the same thread. Unused pages are never committed.
-const NATIVE_STACK: usize = 16 << 20;
+/// Stack that one transaction can need. Every nested call and creation recurses
+/// natively, and a chain of 1,025 frames takes up to about 5 MiB. The rest is
+/// room for a precompile at the deepest frame.
+const REQUIRED_STACK: usize = 7 << 20;
+
+/// Size of the temporary stack for a caller with less than `REQUIRED_STACK`
+/// left. It stays on the same thread, and unused pages are never committed.
+const TEMPORARY_STACK: usize = 16 << 20;
 
 /// REVM-compatible EVM using guillotine-mini as the execution engine
 pub struct GuillotineMiniEvm<CTX> {
@@ -466,7 +469,7 @@ where
                 Err(EvmAdapterError::Ffi("evm_set_block_hash_loader"))
             } else {
                 let handle = self.handle;
-                let success = stacker::maybe_grow(NATIVE_STACK, NATIVE_STACK, || {
+                let success = stacker::maybe_grow(REQUIRED_STACK, TEMPORARY_STACK, || {
                     if creator.is_some() {
                         ffi::evm_execute_create(handle)
                     } else {
