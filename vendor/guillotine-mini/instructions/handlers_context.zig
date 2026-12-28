@@ -15,15 +15,10 @@ pub fn Handlers(FrameType: type) type {
             return std.math.add(u32, a, b) catch return error.OutOfBounds;
         }
 
-        /// Calculate copy gas cost based on size
-        fn copyGasCost(size: u32) u64 {
-            const words = wordCount(@as(u64, size));
-            return GasConstants.CopyGas * words;
-        }
-
         /// Calculate number of 32-byte words needed for size bytes
         fn wordCount(size: u64) u64 {
-            return (size + 31) / 32;
+            // Round up without adding to a potentially full-width length.
+            return size / 32 + @intFromBool(size % 32 != 0);
         }
 
         /// Calculate word-aligned memory size for EVM compliance
@@ -115,28 +110,38 @@ pub fn Handlers(FrameType: type) type {
             return copyPadded(frame, frame.calldata);
         }
 
+        const CopyRange = struct { dest: u32, len: u32 };
+
+        /// For zero-padded sources only. REVM converts the length, charges
+        /// the copy, then checks the destination for nonempty ranges.
+        fn chargeCopy(frame: *FrameType, dest_offset: u256, length: u256, base: u64) FrameType.EvmError!CopyRange {
+            const len = std.math.cast(usize, length) orelse return error.InvalidOperandOutOfGas;
+            try frame.consumeGas(base + GasConstants.CopyGas * wordCount(len));
+            if (len == 0) return .{ .dest = 0, .len = 0 };
+
+            const dest = std.math.cast(usize, dest_offset) orelse return error.InvalidOperandOutOfGas;
+            const end = @as(u64, dest) +| len;
+            try frame.consumeMemoryGas(frame.memoryExpansionCost(end));
+            return .{
+                .dest = std.math.cast(u32, dest) orelse return error.MemoryOutOfGas,
+                .len = std.math.cast(u32, len) orelse return error.MemoryOutOfGas,
+            };
+        }
+
+        fn writePadded(frame: *FrameType, range: CopyRange, source: []const u8, offset: u256) FrameType.EvmError!void {
+            const src = padded.suffix(source, offset);
+            var i: u32 = 0;
+            while (i < range.len) : (i += 1) {
+                try frame.writeMemory(try add_u32(range.dest, i), padded.byte(src, i));
+            }
+        }
+
         fn copyPadded(frame: *FrameType, source: []const u8) FrameType.EvmError!void {
             const dest_offset = try frame.popStack();
             const offset = try frame.popStack();
             const length = try frame.popStack();
-
-            // An empty range never expands memory, regardless of either offset.
-            if (length == 0) {
-                try frame.consumeGas(GasConstants.GasFastestStep);
-                frame.pc += 1;
-                return;
-            }
-            const dest = std.math.cast(u32, dest_offset) orelse return error.OutOfBounds;
-            const len = std.math.cast(u32, length) orelse return error.OutOfBounds;
-            const expansion = frame.memoryExpansionCost(@as(u64, dest) + len);
-            try frame.consumeGas(GasConstants.GasFastestStep +| copyGasCost(len));
-            try frame.consumeMemoryGas(expansion);
-
-            const src = padded.suffix(source, offset);
-            var i: u32 = 0;
-            while (i < len) : (i += 1) {
-                try frame.writeMemory(try add_u32(dest, i), padded.byte(src, i));
-            }
+            const range = try chargeCopy(frame, dest_offset, length, GasConstants.GasFastestStep);
+            if (range.len != 0) try writePadded(frame, range, source, offset);
             frame.pc += 1;
         }
 
@@ -195,58 +200,19 @@ pub fn Handlers(FrameType: type) type {
 
         /// EXTCODECOPY opcode (0x3c) - Copy an account's code to memory
         pub fn extcodecopy(frame: *FrameType) FrameType.EvmError!void {
-            const evm = frame.getEvm();
-            // Copy external account code to memory
-            const addr_int = try frame.popStack();
+            const ext_addr = primitives.Address.fromU256(try frame.popStack());
             const dest_offset = try frame.popStack();
             const offset = try frame.popStack();
             const size = try frame.popStack();
 
-            const ext_addr = primitives.Address.fromU256(addr_int);
-
-            // Gas cost calculation
-            if (size > 0) {
-                const size_u32 = std.math.cast(u32, size) orelse return error.OutOfBounds;
-                const copy_cost = copyGasCost(size_u32);
-
-                try frame.consumeGas(copy_cost);
-                const dest = std.math.cast(u32, dest_offset) orelse return error.OutOfBounds;
-                const len = size_u32;
-                const end = @as(u64, dest) + @as(u64, len);
-                const mem_cost = frame.memoryExpansionCost(end);
-                try frame.consumeMemoryGas(mem_cost);
-
-                // Gas cost: hardfork-aware
-                // Berlin+: cold/warm access (2600/100)
-                // Tangerine Whistle-Berlin: 700 (EIP-150)
-                // Pre-Tangerine Whistle: 20
-                const base_access_cost: u64 = if (evm.hardfork.isAtLeast(.BERLIN))
-                    try evm.accessAddress(ext_addr)
-                else if (evm.hardfork.isAtLeast(.TANGERINE_WHISTLE))
-                    @as(u64, 700)
-                else
-                    @as(u64, 20);
-                try frame.consumeGas(base_access_cost);
-
-                // Update memory size after charging for expansion
-                const aligned_ext = wordAlignedSize(end);
-                if (aligned_ext > frame.memory_size) frame.memory_size = aligned_ext;
-
+            const range = try chargeCopy(frame, dest_offset, size, 0);
+            // External access follows expansion and is charged even for
+            // an empty copy. The stored bytes are needed only for writes.
+            const access_cost = try frame.externalAccountGasCost(ext_addr);
+            try frame.consumeGas(access_cost);
+            if (range.len != 0) {
                 const code = try externalCode(frame, ext_addr);
-                // A source offset beyond the bytecode reads zero, even above 2^32.
-                const off: u64 = @intCast(@min(offset, code.len));
-                var i: u32 = 0;
-                while (i < len) : (i += 1) {
-                    const addr = try add_u32(dest, i);
-                    const src_idx: u64 = off + @as(u64, i);
-                    // If src_idx is beyond the code length, write 0 (per EVM spec)
-                    const byte = if (src_idx < code.len) code[@intCast(src_idx)] else 0;
-                    try frame.writeMemory(addr, byte);
-                }
-            } else {
-                // EIP-150/EIP-2929: charge account access cost even if size is zero
-                const access_cost = try frame.externalAccountGasCost(ext_addr);
-                try frame.consumeGas(access_cost);
+                try writePadded(frame, range, code, offset);
             }
             frame.pc += 1;
         }

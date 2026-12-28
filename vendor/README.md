@@ -29,7 +29,9 @@
   instructions, separate instruction,
   memory expansion and SSTORE sentry gas failures, preserve operand
   conversion errors for MLOAD, MSTORE, MSTORE8 and MCOPY, order MCOPY
-  charges before nonempty offset checks, validate RETURNDATACOPY
+  charges before nonempty offset checks, charge full-width lengths before
+  destination checks for CALLDATACOPY, CODECOPY and EXTCODECOPY,
+  validate RETURNDATACOPY
   source ranges before the copy charge and skip destination expansion on
   empty copies, distinguish offset and operand failures, propagate constructor
   faults and classify deployment collisions and code deposit failures, zero-pad

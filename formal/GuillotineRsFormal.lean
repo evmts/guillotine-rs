@@ -1214,6 +1214,45 @@ theorem mcopy_nonempty (maxIndex len src dest budget : Nat) (nonempty : 0 < len)
   unfold mcopyTag
   repeat' first | split | omega
 
+/-- CALLDATACOPY and CODECOPY pay a base of three. EXTCODECOPY
+    pays zero here and charges account access after this stage.
+    The source is deliberately unrestricted since reads are padded. -/
+def paddedCopyCost (base len : Nat) : Nat :=
+  base + 3 * (len / 32 + if len % 32 = 0 then 0 else 1)
+
+def paddedCopyTag (maxIndex base len dest budget expansion : Nat) : Nat :=
+  if maxIndex < len then 11
+  else if budget < paddedCopyCost base len then 7
+  else if len = 0 then 0
+  else if maxIndex < dest then 11
+  else if budget - paddedCopyCost base len < expansion then 8
+  else 0
+
+theorem padded_copy_cost_fits (base len : Nat) (small : base ≤ 3) (fits : len < 2^64) :
+    paddedCopyCost base len < 2^64 := by
+  have h := mcopy_cost_fits len fits
+  unfold mcopyCost at h
+  unfold paddedCopyCost
+  omega
+
+theorem padded_copy_empty (maxIndex base dest budget expansion : Nat) :
+    paddedCopyTag maxIndex base 0 dest budget expansion =
+      if budget < base then 7 else 0 := by
+  simp [paddedCopyTag, paddedCopyCost]
+
+theorem padded_copy_fee_first (maxIndex base len dest budget expansion : Nat) :
+    paddedCopyTag maxIndex base len dest budget expansion = 7 ↔
+      len ≤ maxIndex ∧ budget < paddedCopyCost base len := by
+  unfold paddedCopyTag
+  repeat' first | split | omega
+
+theorem padded_copy_expansion (maxIndex base len dest budget expansion : Nat) :
+    paddedCopyTag maxIndex base len dest budget expansion = 8 ↔
+      0 < len ∧ len ≤ maxIndex ∧ dest ≤ maxIndex ∧
+      paddedCopyCost base len ≤ budget ∧ budget < paddedCopyCost base len + expansion := by
+  unfold paddedCopyTag
+  repeat' first | split | omega
+
 /-- RETURNDATACOPY after activation and stack checks. The return buffer
     length fits a machine word. A zero tag admits the memory phase. -/
 def returnCopyTag (maxIndex size src len dest budget cost : Nat) : Nat :=

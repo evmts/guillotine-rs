@@ -172,7 +172,14 @@ from Istanbul onward. MLOAD, MSTORE and MSTORE8 report
 `OutOfGas(InvalidOperand)` for offsets wider than the host index type.
 MCOPY checks the length first, then charges the copy fee. For nonempty
 copies both offsets must fit before memory expansion. An empty copy
-ignores both offsets and costs three gas. RETURNDATACOPY reports `OutOfOffset` for a source
+ignores both offsets and costs three gas.
+
+CALLDATACOPY, CODECOPY and EXTCODECOPY zero-fill reads beyond the source.
+They check the length before charging for the copy, then check the
+destination and expand memory only for nonempty ranges. EXTCODECOPY
+charges account access afterward, even for an empty copy.
+
+RETURNDATACOPY reports `OutOfOffset` for a source
 range outside the last result and `OutOfGas(InvalidOperand)` for an
 unrepresentable length or required destination index. A zero-byte copy
 still validates its source and charges three gas. It skips the destination
@@ -262,7 +269,7 @@ cargo bench --locked --bench transaction
 
 | Gate | Verified coverage | Reproduction |
 |---|---|---|
-| Lean | 141 theorems across 3 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, MCOPY rounding and charge ordering, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
+| Lean | 145 theorems across 3 modules, including identity gas and output, one-hop destination resolution, sender validation, deployment checks, return-data ranges, MCOPY rounding and padded copy charges, SSTORE sentry, inactive instruction costs, halt settlement, blob fees and creation accounting, padded source indices, completion codes, account deletion, charges and CALL value arithmetic | `(cd formal && lake build)` |
 | Z3 | 3 satisfiable models with unsatisfiable violations, 4 production file pins and a rejected source mutation | `bash scripts/verify-models.sh` |
 | [Memory review](MEMORY.md) | 29 Rust files with zero inventory drift | `python3 scripts/check-memory-audit.py` |
 | Allocation failure | Preserved bytecode and successful recovery | `zig test vendor/guillotine-mini/replace_bytes.zig` |

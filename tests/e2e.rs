@@ -3719,6 +3719,190 @@ mod transaction_accounting {
             }
         }
 
+        mod padded_copies {
+            use super::*;
+            use revm::context::result::OutOfGasError::{Basic, InvalidOperand, Memory};
+
+            const OPS: [u8; 3] = [0x37, 0x39, 0x3c];
+
+            fn program(op: u8, length: U256, source: U256, dest: U256) -> Vec<u8> {
+                let mut code = Vec::new();
+                for word in [length, source, dest] {
+                    code.push(0x7f);
+                    code.extend_from_slice(&word.to_be_bytes::<32>());
+                }
+                if op == 0x3c {
+                    code.push(0x30); // ADDRESS selects our own warm account.
+                }
+                code.push(op);
+                code
+            }
+
+            // Three PUSH32s, then either ADDRESS or the local copy base fee.
+            fn before_words(op: u8) -> u64 {
+                if op == 0x3c {
+                    11
+                } else {
+                    12
+                }
+            }
+
+            #[test]
+            fn unrepresentable_lengths_fail_before_copy_fees() {
+                for op in OPS {
+                    let code = program(op, U256::MAX, U256::ZERO, U256::ZERO);
+                    exhausted(&code, if op == 0x3c { 11 } else { 9 }, InvalidOperand);
+                }
+            }
+
+            #[test]
+            fn host_lengths_above_u32_still_pay_for_every_word() {
+                for op in OPS {
+                    for len in [1u64 << 32, u64::MAX] {
+                        exhausted(
+                            &program(op, U256::from(len), U256::ZERO, U256::ZERO),
+                            100,
+                            Basic,
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn nonempty_destinations_checked_after_copy_fees() {
+                for op in OPS {
+                    for (len, words) in [(1u64, 1), (32, 1), (33, 2), (65, 3)] {
+                        let fee = before_words(op) + 3 * words;
+                        let code = program(op, U256::from(len), U256::MAX, U256::MAX);
+                        exhausted(&code, fee - 1, Basic);
+                        exhausted(&code, fee, InvalidOperand);
+                    }
+                }
+            }
+
+            #[test]
+            fn representable_large_destinations_fail_expansion() {
+                for op in OPS {
+                    for dest in [u32::MAX as u64, 1 << 32, u64::MAX] {
+                        exhausted(
+                            &program(op, U256::from(1), U256::ZERO, U256::from(dest)),
+                            500,
+                            Memory,
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn full_width_length_fee_boundary_precedes_invalid_destination() {
+                for op in OPS {
+                    let code = program(op, U256::from(1u64 << 32), U256::ZERO, U256::MAX);
+                    let mut db = database(&code);
+                    db.insert_account_info(
+                        OWNER,
+                        AccountInfo {
+                            balance: U256::from(5_000_000_000u64),
+                            nonce: 3,
+                            ..Default::default()
+                        },
+                    );
+                    let fee = before_words(op) + 3 * (1u64 << 27);
+                    for (budget, kind) in [(fee - 1, Basic), (fee, InvalidOperand)] {
+                        let mut tx = call();
+                        tx.gas_limit = 21_000 + budget;
+                        let got = compare(db.clone(), tx, SpecId::CANCUN, MINER);
+                        assert_eq!(
+                            got.result,
+                            ExecutionResult::Halt {
+                                reason: HaltReason::OutOfGas(kind),
+                                gas_used: 21_000 + budget
+                            }
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn empty_copies_ignore_both_offsets_and_pay_access() {
+                for op in OPS {
+                    let code = program(op, U256::ZERO, U256::MAX, U256::MAX);
+                    let budget = before_words(op) + if op == 0x3c { 100 } else { 0 };
+                    exhausted(&code, budget - 1, Basic);
+                    let mut tx = call();
+                    tx.gas_limit = 21_000 + budget;
+                    let got = compare(database(&code), tx, SpecId::CANCUN, MINER);
+                    assert!(got.result.is_success());
+                }
+            }
+
+            #[test]
+            fn out_of_range_sources_zero_existing_bytes() {
+                for op in OPS {
+                    let mut code = vec![0x5f, 0x19, 0x5f, 0x52]; // Fill with FF.
+                    code.extend(program(op, U256::from(30), U256::MAX, U256::from(1)));
+                    code.extend_from_slice(&[0x60, 32, 0x5f, 0xf3]);
+                    let got = compare(database(&code), call(), SpecId::CANCUN, MINER);
+                    let mut expected = [0; 32];
+                    expected[0] = 0xff;
+                    expected[31] = 0xff;
+                    assert_eq!(got.result.output().unwrap().as_ref(), expected);
+                }
+            }
+
+            #[test]
+            fn constructor_destination_failure_spends_limit_and_rolls_back() {
+                for op in OPS {
+                    let code = program(op, U256::from(1), U256::ZERO, U256::MAX);
+                    let tx = exceptional_creations::deploy(&code, 500);
+                    exceptional_creations::check(
+                        database(&[]),
+                        tx,
+                        HaltReason::OutOfGas(InvalidOperand),
+                    );
+                }
+            }
+
+            #[test]
+            fn external_copy_expands_after_word_fee_before_warm_access() {
+                let code = program(0x3c, U256::from(33), U256::ZERO, U256::ZERO);
+                exhausted(&code, 16, Basic);
+                exhausted(&code, 17, Memory);
+                exhausted(&code, 22, Memory);
+                exhausted(&code, 23, Basic);
+                exhausted(&code, 122, Basic);
+                let mut tx = call();
+                tx.gas_limit = 21_123;
+                assert!(compare(database(&code), tx, SpecId::CANCUN, MINER)
+                    .result
+                    .is_success());
+            }
+
+            #[test]
+            fn copy_word_matrix_matches_revm() {
+                let words = [
+                    U256::ZERO,
+                    U256::from(1),
+                    U256::from(33),
+                    U256::from(1u64 << 32),
+                    U256::from(u64::MAX),
+                    U256::MAX,
+                ];
+                for op in OPS {
+                    for len in words {
+                        for src in words {
+                            for dest in words {
+                                let mut code = program(op, len, src, dest);
+                                code.extend_from_slice(&[0x59, 0x5f, 0xf3]);
+                                let mut tx = call();
+                                tx.data = Bytes::from_static(&[0x11, 0x22, 0x33]);
+                                compare(database(&code), tx, SpecId::CANCUN, MINER);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         mod returndata_copy {
             use super::*;
             use revm::context::result::OutOfGasError::{Basic, InvalidOperand, Memory};
