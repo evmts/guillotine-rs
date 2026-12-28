@@ -1,0 +1,10 @@
+{
+  "README.md": [
+    "tests/readme.rs",
+    "tests/e2e.rs",
+    "tests/properties.rs"
+  ],
+  "docs/architecture.md": [
+    "tests/properties.rs"
+  ]
+}

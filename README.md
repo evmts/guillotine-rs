@@ -221,6 +221,13 @@ wiring.
 
 ## Verify
 
+The [dependency test](tests/readme.rs) compares the first TOML dependency
+example with the source manifest. The [accounting tests](tests/e2e.rs)
+exercise fee settlement and check that a rejected transaction leaves the
+context and balances unchanged. The [sender tests](tests/properties.rs)
+reuse a single native handle and check the result of `ORIGIN` after each
+change of caller.
+
 ### Standard CI & Package Verification
 
 ```sh

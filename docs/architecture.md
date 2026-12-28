@@ -2,6 +2,11 @@
 
 `guillotine-rs` executes EVM calls using the vendored Zig [`guillotine-mini`](../vendor/README.md) engine while exposing REVM 30's `Context`, `Database`, `TxEnv`, and `ResultAndState` types.
 
+The [reset test](../tests/properties.rs) calls the same contract from
+a sequence of senders, then repeats the first sender. Each call must
+return its own sender as a zero-padded 32-byte word, even when the handle
+has already executed another transaction.
+
 ## System Overview
 
 ```text
